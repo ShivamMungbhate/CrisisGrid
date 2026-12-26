@@ -33,10 +33,12 @@ from app.core.config import settings
 from app.db.adapter import ensure_sslmode, redact_database_url
 
 # Strict FK dependency order for all 15 tables
+# (rescue_teams & shelters precede profiles because Migration 003 adds
+#  fk_profiles_assigned_team and fk_profiles_assigned_shelter.)
 TABLE_ORDER: List[str] = [
-    "profiles",
     "rescue_teams",
     "shelters",
+    "profiles",
     "team_members",
     "incidents",
     "incident_attachments",

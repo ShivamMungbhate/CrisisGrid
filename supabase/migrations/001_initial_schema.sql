@@ -10,16 +10,6 @@
 create extension if not exists "pgcrypto";
 create extension if not exists "postgis";
 
--- Custom helper to read current user role from profiles table
-create or replace function public.current_user_role()
-returns text
-language sql
-stable
-security definer
-as $$
-  select role from public.profiles where id = auth.uid();
-$$;
-
 -- ============================================================================
 -- 1. PROFILES (extends auth.users in Supabase)
 -- ============================================================================
@@ -38,6 +28,17 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Custom helper to read current user role from profiles table
+-- (Defined after public.profiles so LANGUAGE sql validates cleanly on fresh DBs.)
+create or replace function public.current_user_role()
+returns text
+language sql
+stable
+security definer
+as $$
+  select role from public.profiles where id = auth.uid();
+$$;
 
 -- ============================================================================
 -- 2. RESCUE TEAMS

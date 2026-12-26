@@ -116,8 +116,10 @@ def test_helpers_and_normalization() -> None:
 
 def test_unique_constraint_wrapping() -> None:
     with tempfile.TemporaryDirectory() as td:
-        orig = settings.SQLITE_DB_PATH
+        orig_path = settings.SQLITE_DB_PATH
+        orig_mode = settings.DATABASE_MODE
         try:
+            settings.DATABASE_MODE = "local_sqlite"
             settings.SQLITE_DB_PATH = Path(td) / "u.db"
             init_db()
             with get_db() as conn:
@@ -155,7 +157,8 @@ def test_unique_constraint_wrapping() -> None:
                 cnt = verify_conn.execute("SELECT COUNT(*) AS cnt FROM rescue_teams").fetchone()["cnt"]
                 assert cnt == 2, cnt
         finally:
-            settings.SQLITE_DB_PATH = orig
+            settings.SQLITE_DB_PATH = orig_path
+            settings.DATABASE_MODE = orig_mode
     print("OK 4. UniqueConstraintError scoping (UNIQUE vs CHECK) & savepoint isolation verified")
 
 
@@ -252,8 +255,10 @@ def test_migration_readonly_and_dry_run() -> None:
             assert "missing required table" in str(exc)
 
         bad_json_db = Path(td) / "badjson.db"
-        orig = settings.SQLITE_DB_PATH
+        orig_path = settings.SQLITE_DB_PATH
+        orig_mode = settings.DATABASE_MODE
         try:
+            settings.DATABASE_MODE = "local_sqlite"
             settings.SQLITE_DB_PATH = bad_json_db
             init_db()
             with get_db() as conn:
@@ -262,7 +267,8 @@ def test_migration_readonly_and_dry_run() -> None:
                     "VALUES ('t-bad','BAD1','Bad','Lead','1','{not-json','2026-01-01','2026-01-01')"
                 )
         finally:
-            settings.SQLITE_DB_PATH = orig
+            settings.SQLITE_DB_PATH = orig_path
+            settings.DATABASE_MODE = orig_mode
         try:
             migrator.read_sqlite_snapshot(bad_json_db)
             raise AssertionError("Expected JSONDecodeError for corrupt capabilities_json")
@@ -325,8 +331,10 @@ def test_security_hardening_and_audit_fk() -> None:
 
     # Verify SQLite fresh schema matches ON DELETE RESTRICT semantics
     with tempfile.TemporaryDirectory() as td:
-        orig = settings.SQLITE_DB_PATH
+        orig_path = settings.SQLITE_DB_PATH
+        orig_mode = settings.DATABASE_MODE
         try:
+            settings.DATABASE_MODE = "local_sqlite"
             settings.SQLITE_DB_PATH = Path(td) / "audit_fk.db"
             init_db()
             with get_db() as conn:
@@ -361,7 +369,8 @@ def test_security_hardening_and_audit_fk() -> None:
                 # Deleting a profile without audit history still works
                 conn.execute("DELETE FROM profiles WHERE id = 'p-clean'")
         finally:
-            settings.SQLITE_DB_PATH = orig
+            settings.SQLITE_DB_PATH = orig_path
+            settings.DATABASE_MODE = orig_mode
     print("OK 6b. Migration 003 search_path hardening & audit_logs ON DELETE RESTRICT verified (SQL + temp SQLite)")
 
 
