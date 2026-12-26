@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.audit import create_notification, log_audit, utc_now_iso
 from app.core.security import require_roles
+from app.db.adapter import array_param, array_value, bool_param, col_capabilities
 from app.db.database import get_db
 from app.schemas.models import (
     AssignTeamRequest,
@@ -22,7 +23,8 @@ router = APIRouter(tags=["Rescue Teams"])
 
 def _serialize_team(conn, row: Any) -> Dict[str, Any]:
     t = dict(row)
-    t["capabilities"] = json.loads(t.pop("capabilities_json", "[]") or "[]")
+    cap_col = col_capabilities()
+    t["capabilities"] = array_value(t.pop(cap_col, t.pop("capabilities_json", None)))
     t["is_demo"] = bool(t["is_demo"])
     active_assignments = conn.execute(
         """
@@ -38,7 +40,13 @@ def _serialize_team(conn, row: Any) -> Dict[str, Any]:
         """,
         (t["id"],),
     ).fetchall()
-    t["active_assignments"] = [dict(a) for a in active_assignments]
+    normalized_assignments = []
+    for a in active_assignments:
+        ad = dict(a)
+        for bf in ("anyone_trapped", "medical_required", "food_water_required"):
+            ad[bf] = bool(ad[bf])
+        normalized_assignments.append(ad)
+    t["active_assignments"] = normalized_assignments
     return t
 
 
@@ -58,19 +66,21 @@ def create_team(payload: TeamCreateRequest, user: Dict[str, Any] = Depends(requi
         dup = conn.execute("SELECT 1 FROM rescue_teams WHERE upper(code) = upper(?)", (payload.code,)).fetchone()
         if dup:
             raise HTTPException(status_code=409, detail=f"Team code '{payload.code}' already exists.")
+        cap_col = col_capabilities()
         conn.execute(
-            """
+            f"""
             INSERT INTO rescue_teams (
-              id, code, name, leader_name, contact_phone, contact_email, capabilities_json,
+              id, code, name, leader_name, contact_phone, contact_email, {cap_col},
               member_count, availability, status, current_lat, current_lng, location_label,
               location_source, location_updated_at, is_demo, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'manual', ?, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 'manual', ?, ?, ?, ?)
             """,
             (
                 tid, payload.code.upper(), payload.name, payload.leader_name,
-                payload.contact_phone, payload.contact_email, json.dumps(payload.capabilities),
+                payload.contact_phone, payload.contact_email, array_param(payload.capabilities),
                 payload.member_count, payload.availability, payload.current_lat,
-                payload.current_lng, payload.location_label, now if payload.current_lat else None, now, now,
+                payload.current_lng, payload.location_label, now if payload.current_lat is not None else None,
+                bool_param(False), now, now,
             ),
         )
         row = conn.execute("SELECT * FROM rescue_teams WHERE id = ?", (tid,)).fetchone()
@@ -102,8 +112,8 @@ def update_team(
                 updates.append(f"{field} = ?")
                 params.append(val)
         if payload.capabilities is not None:
-            updates.append("capabilities_json = ?")
-            params.append(json.dumps(payload.capabilities))
+            updates.append(f"{col_capabilities()} = ?")
+            params.append(array_param(payload.capabilities))
         if payload.current_lat is not None and payload.current_lng is not None:
             updates.extend(["current_lat = ?", "current_lng = ?", "location_source = ?", "location_updated_at = ?"])
             params.extend([payload.current_lat, payload.current_lng, payload.location_source or "manual", now])
@@ -155,9 +165,9 @@ def assign_team_to_incident(
         conn.execute(
             """
             INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by, changed_by_role, reason, is_public, created_at)
-            VALUES (?, ?, ?, ?, ?, 'admin', ?, 1, ?)
+            VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, ?)
             """,
-            (str(uuid.uuid4()), incident_id, old_status, new_status, user["id"], f"Administrator approved dispatch of {team['name']} ({team['code']})", now),
+            (str(uuid.uuid4()), incident_id, old_status, new_status, user["id"], f"Administrator approved dispatch of {team['name']} ({team['code']})", bool_param(True), now),
         )
 
     create_notification(
@@ -275,9 +285,9 @@ def update_assignment_progress(
             )
             # Check remaining active assignments before freeing team
             remaining = conn.execute(
-                "SELECT COUNT(*) FROM team_assignments WHERE team_id = ? AND id != ? AND assignment_status NOT IN ('completed', 'cancelled')",
+                "SELECT COUNT(*) AS cnt FROM team_assignments WHERE team_id = ? AND id != ? AND assignment_status NOT IN ('completed', 'cancelled')",
                 (ta["team_id"], assignment_id),
-            ).fetchone()[0]
+            ).fetchone()["cnt"]
             if remaining == 0:
                 conn.execute("UPDATE rescue_teams SET availability = 'available', status = 'active', updated_at = ? WHERE id = ?", (now, ta["team_id"]))
 
@@ -286,9 +296,9 @@ def update_assignment_progress(
             conn.execute(
                 """
                 INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by, changed_by_role, reason, is_public, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (str(uuid.uuid4()), ta["incident_id"], inc["status"], new_inc_status, user["id"], user["role"], payload.field_notes or f"Field update: {payload.assignment_status}", now),
+                (str(uuid.uuid4()), ta["incident_id"], inc["status"], new_inc_status, user["id"], user["role"], payload.field_notes or f"Field update: {payload.assignment_status}", bool_param(True), now),
             )
 
     create_notification(

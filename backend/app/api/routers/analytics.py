@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
 from app.core.security import require_roles
+from app.db.adapter import bool_param, json_value
 from app.db.database import get_db
 
 router = APIRouter(prefix="/analytics", tags=["Analytics & Reporting"])
@@ -23,7 +24,8 @@ def get_command_overview(user: Dict[str, Any] = Depends(require_roles("admin", "
         shelters = conn.execute("SELECT * FROM shelters").fetchall()
         low_stock_rows = conn.execute(
             "SELECT sr.id, sr.item_name, sr.quantity, sr.min_threshold, sr.unit, s.code AS shelter_code, s.name AS shelter_name "
-            "FROM shelter_resources sr JOIN shelters s ON s.id = sr.shelter_id WHERE sr.is_low_stock = 1"
+            "FROM shelter_resources sr JOIN shelters s ON s.id = sr.shelter_id WHERE sr.is_low_stock = ?",
+            (bool_param(True),),
         ).fetchall()
         ai_rows = conn.execute("SELECT potential_duplicates_json FROM incident_ai_analysis").fetchall()
 
@@ -36,10 +38,9 @@ def get_command_overview(user: Dict[str, Any] = Depends(require_roles("admin", "
     demo_count = sum(1 for i in incidents if i["is_demo"])
 
     dup_flagged = 0
-    import json
     for ar in ai_rows:
         try:
-            if len(json.loads(ar["potential_duplicates_json"] or "[]")) > 0:
+            if len(json_value(ar["potential_duplicates_json"], [])) > 0:
                 dup_flagged += 1
         except Exception:
             pass
@@ -132,14 +133,14 @@ def get_filtered_analytics(
         params.append(date_from)
     if date_to:
         query += " AND submitted_at <= ?"
-        params.append(date_to + "T23:59:59")
+        params.append(date_to + "T23:59:59.999999+00:00")
 
     with get_db() as conn:
         rows = conn.execute(query, params).fetchall()
         teams = conn.execute("SELECT * FROM rescue_teams").fetchall()
         shelters = conn.execute("SELECT * FROM shelters").fetchall()
         resources = conn.execute("SELECT resource_type, SUM(quantity) AS qty, SUM(min_threshold) AS min_th FROM shelter_resources GROUP BY resource_type").fetchall()
-        districts = [r[0] for r in conn.execute("SELECT DISTINCT district FROM incidents WHERE district IS NOT NULL ORDER BY district").fetchall()]
+        districts = [r["district"] for r in conn.execute("SELECT DISTINCT district FROM incidents WHERE district IS NOT NULL ORDER BY district").fetchall()]
         active_assignments = conn.execute("SELECT team_id, COUNT(*) AS cnt FROM team_assignments WHERE assignment_status NOT IN ('completed','cancelled') GROUP BY team_id").fetchall()
 
     assign_map = {r["team_id"]: r["cnt"] for r in active_assignments}
@@ -191,7 +192,11 @@ def get_filtered_analytics(
             for s in shelters
         ],
         "resource_totals": [
-            {"type": r["resource_type"].replace("_", " ").title(), "quantity": round(r["qty"], 1), "min_threshold": round(r["min_th"], 1)}
+            {
+                "type": r["resource_type"].replace("_", " ").title(),
+                "quantity": round(float(r["qty"] or 0.0), 1),
+                "min_threshold": round(float(r["min_th"] or 0.0), 1),
+            }
             for r in resources
         ],
     }
@@ -235,9 +240,10 @@ def export_incidents_csv(
     buf = io.StringIO()
     writer = csv.writer(buf)
     if rows:
-        writer.writerow(rows[0].keys())
+        keys = list(rows[0].keys())
+        writer.writerow(keys)
         for r in rows:
-            writer.writerow(list(r))
+            writer.writerow([r[k] for k in keys])
     else:
         writer.writerow(["tracking_code", "status", "message"])
         writer.writerow(["", "", "No matching incidents"])

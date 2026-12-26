@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.audit import create_notification, log_audit, utc_now_iso
 from app.core.security import require_roles
+from app.db.adapter import array_param, array_value, bool_param, col_facilities
 from app.db.database import get_db
 from app.schemas.models import (
     ResourceCreateRequest,
@@ -22,7 +23,8 @@ router = APIRouter(prefix="/shelters", tags=["Shelters & Resources"])
 
 def _serialize_shelter(conn, row: Any) -> Dict[str, Any]:
     s = dict(row)
-    s["facilities"] = json.loads(s.pop("facilities_json", "[]") or "[]")
+    fac_col = col_facilities()
+    s["facilities"] = array_value(s.pop(fac_col, s.pop("facilities_json", None)))
     s["is_demo"] = bool(s["is_demo"])
     s["available_space"] = max(0, s["total_capacity"] - s["current_occupancy"])
     s["occupancy_pct"] = round((s["current_occupancy"] / s["total_capacity"]) * 100, 1) if s["total_capacity"] > 0 else 0
@@ -66,18 +68,19 @@ def create_shelter(payload: ShelterCreateRequest, user: Dict[str, Any] = Depends
         dup = conn.execute("SELECT 1 FROM shelters WHERE upper(code) = upper(?)", (payload.code,)).fetchone()
         if dup:
             raise HTTPException(status_code=409, detail=f"Shelter code '{payload.code}' already exists.")
+        fac_col = col_facilities()
         conn.execute(
-            """
+            f"""
             INSERT INTO shelters (
               id, code, name, address, district, lat, lng, total_capacity, current_occupancy,
-              contact_person, contact_phone, operational_status, facilities_json, is_demo, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+              contact_person, contact_phone, operational_status, {fac_col}, is_demo, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sid, payload.code.upper(), payload.name, payload.address, payload.district,
                 payload.lat, payload.lng, payload.total_capacity, payload.current_occupancy,
                 payload.contact_person, payload.contact_phone, payload.operational_status,
-                json.dumps(payload.facilities), now, now,
+                array_param(payload.facilities), bool_param(False), now, now,
             ),
         )
         row = conn.execute("SELECT * FROM shelters WHERE id = ?", (sid,)).fetchone()
@@ -148,7 +151,7 @@ def add_shelter_resource(
         raise HTTPException(status_code=403, detail="You may only manage inventory for your assigned shelter.")
     now = utc_now_iso()
     rid = str(uuid.uuid4())
-    is_low = 1 if payload.quantity <= payload.min_threshold else 0
+    is_low = bool_param(payload.quantity <= payload.min_threshold)
     with get_db() as conn:
         exists = conn.execute("SELECT name FROM shelters WHERE id = ?", (shelter_id,)).fetchone()
         if not exists:
@@ -210,7 +213,7 @@ def record_resource_transaction(
             new_qty = payload.quantity
             delta = new_qty - prev_qty
 
-        is_low = 1 if new_qty <= float(res["min_threshold"]) else 0
+        is_low = bool_param(new_qty <= float(res["min_threshold"]))
         conn.execute(
             "UPDATE shelter_resources SET quantity = ?, is_low_stock = ?, updated_at = ? WHERE id = ?",
             (new_qty, is_low, now, resource_id),

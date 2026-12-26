@@ -69,7 +69,10 @@ def get_optional_user(
         ).fetchone()
     if not row or not row["is_active"]:
         return None
-    return dict(row)
+    user = dict(row)
+    user["is_active"] = bool(user["is_active"])
+    user["is_demo"] = bool(user["is_demo"])
+    return user
 
 
 def get_current_user(

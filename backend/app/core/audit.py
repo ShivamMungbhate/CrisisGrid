@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from app.db.adapter import bool_param
 from app.db.database import get_db
 
 
@@ -53,8 +54,8 @@ def create_notification(
         conn.execute(
             """
             INSERT INTO notifications (id, recipient_role, recipient_profile_id, severity, title, message, link_path, is_read, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (nid, recipient_role, recipient_profile_id, severity, title, message, link_path, utc_now_iso()),
+            (nid, recipient_role, recipient_profile_id, severity, title, message, link_path, bool_param(False), utc_now_iso()),
         )
     return nid

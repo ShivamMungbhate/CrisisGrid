@@ -15,6 +15,7 @@ from app.core.security import (
     rate_limit,
     verify_password,
 )
+from app.db.adapter import bool_param
 from app.db.database import get_db
 from app.schemas.models import LoginRequest, RegisterRequest
 
@@ -57,9 +58,9 @@ def register_citizen(payload: RegisterRequest):
         conn.execute(
             """
             INSERT INTO profiles (id, email, full_name, role, phone, password_hash, is_active, is_demo, created_at, updated_at)
-            VALUES (?, ?, ?, 'citizen', ?, ?, 1, 0, ?, ?)
+            VALUES (?, ?, ?, 'citizen', ?, ?, ?, ?, ?, ?)
             """,
-            (pid, payload.email, payload.full_name, payload.phone, hash_password(payload.password), now, now),
+            (pid, payload.email, payload.full_name, payload.phone, hash_password(payload.password), bool_param(True), bool_param(False), now, now),
         )
     profile = {
         "id": pid,

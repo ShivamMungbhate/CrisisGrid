@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.core.audit import create_notification, log_audit, utc_now_iso
 from app.core.config import settings
 from app.core.security import require_roles
+from app.db.adapter import bool_param, json_value
 from app.db.database import get_db
 from app.db.seed import seed_demo_data
 from app.schemas.models import DemoSimulateIncidentRequest
@@ -56,7 +57,13 @@ def mark_notification_read(
     user: Dict[str, Any] = Depends(require_roles("admin", "rescue_member", "shelter_manager")),
 ):
     with get_db() as conn:
-        conn.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notification_id,))
+        if user["role"] == "admin":
+            conn.execute("UPDATE notifications SET is_read = ? WHERE id = ?", (bool_param(True), notification_id))
+        else:
+            conn.execute(
+                "UPDATE notifications SET is_read = ? WHERE id = ? AND (recipient_role IN (?, 'all') OR recipient_profile_id = ?)",
+                (bool_param(True), notification_id, user["role"], user["id"]),
+            )
     return {"status": "ok"}
 
 
@@ -64,9 +71,12 @@ def mark_notification_read(
 def mark_all_read(user: Dict[str, Any] = Depends(require_roles("admin", "rescue_member", "shelter_manager"))):
     with get_db() as conn:
         if user["role"] == "admin":
-            conn.execute("UPDATE notifications SET is_read = 1")
+            conn.execute("UPDATE notifications SET is_read = ?", (bool_param(True),))
         else:
-            conn.execute("UPDATE notifications SET is_read = 1 WHERE recipient_role IN (?, 'all')", (user["role"],))
+            conn.execute(
+                "UPDATE notifications SET is_read = ? WHERE recipient_role IN (?, 'all')",
+                (bool_param(True), user["role"]),
+            )
     return {"status": "ok"}
 
 
@@ -85,7 +95,7 @@ def get_audit_logs(user: Dict[str, Any] = Depends(require_roles("admin"))):
                 "action": r["action"],
                 "entity_type": r["entity_type"],
                 "entity_id": r["entity_id"],
-                "details": json.loads(r["details_json"] or "{}"),
+                "details": json_value(r["details_json"], {}),
                 "created_at": r["created_at"],
             }
             for r in rows
@@ -183,13 +193,13 @@ def simulate_incoming_incident(
               lat, lng, location_source, people_affected, anyone_trapped, medical_required,
               food_water_required, reporter_name, submitted_at, status, final_priority,
               is_demo, data_source, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, ?, ?, ?, 'Demo Simulator', ?, 'ai_analysed', ?, 1, 'DEMO_SIMULATED_LIVE_INJECT', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, ?, ?, ?, 'Demo Simulator', ?, 'ai_analysed', ?, ?, 'DEMO_SIMULATED_LIVE_INJECT', ?, ?)
             """,
             (
                 inc_id, code, tpl["category"], tpl["title"], tpl["desc"], tpl["addr"],
                 tpl["district"], tpl["lat"], tpl["lng"], tpl["affected"],
-                1 if tpl["trapped"] else 0, 1 if tpl["medical"] else 0, 1 if tpl["fw"] else 0,
-                now, ai["recommended_priority"], now, now,
+                bool_param(tpl["trapped"]), bool_param(tpl["medical"]), bool_param(tpl["fw"]),
+                now, ai["recommended_priority"], bool_param(True), now, now,
             ),
         )
         conn.execute(
@@ -211,9 +221,9 @@ def simulate_incoming_incident(
         conn.execute(
             """
             INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by_role, reason, is_public, created_at)
-            VALUES (?, ?, NULL, 'ai_analysed', 'system', 'Injected via Demo Scenario Control and analysed by AI triage engine', 1, ?)
+            VALUES (?, ?, NULL, 'ai_analysed', 'system', 'Injected via Demo Scenario Control and analysed by AI triage engine', ?, ?)
             """,
-            (str(uuid.uuid4()), inc_id, now),
+            (str(uuid.uuid4()), inc_id, bool_param(True), now),
         )
 
     create_notification(

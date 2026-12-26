@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 
 from app.core.config import settings
 from app.core.security import hash_password
+from app.db.adapter import array_param, bool_param, col_capabilities, col_facilities, col_geojson
 from app.db.database import get_db
 from app.services.ai.pipeline import analyse_incident
 
@@ -38,13 +39,15 @@ def bootstrap_admin_from_env() -> None:
         conn.execute(
             """
             INSERT INTO profiles (id, email, full_name, role, organization, password_hash, is_active, is_demo, created_at, updated_at)
-            VALUES (?, ?, ?, 'admin', 'State Disaster Management Authority', ?, 1, 0, ?, ?)
+            VALUES (?, ?, ?, 'admin', 'State Disaster Management Authority', ?, ?, ?, ?, ?)
             """,
             (
                 str(uuid.uuid4()),
                 settings.BOOTSTRAP_ADMIN_EMAIL,
                 settings.BOOTSTRAP_ADMIN_NAME,
                 hash_password(settings.BOOTSTRAP_ADMIN_PASSWORD),
+                bool_param(True),
+                bool_param(False),
                 now,
                 now,
             ),
@@ -57,13 +60,12 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
         return {"seeded": False, "reason": "DEMO_MODE disabled"}
 
     with get_db() as conn:
-        existing_incidents = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+        existing_incidents = conn.execute("SELECT COUNT(*) AS cnt FROM incidents").fetchone()["cnt"]
         if existing_incidents > 0 and not force_reset:
             return {"seeded": False, "reason": "Database already contains records"}
 
         if force_reset:
-            for tbl in [
-                "audit_logs",
+            delete_order = [
                 "notifications",
                 "disaster_hotspots",
                 "satellite_observations",
@@ -78,7 +80,11 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                 "shelters",
                 "rescue_teams",
                 "profiles",
-            ]:
+            ]
+            # Preserve append-only audit_logs on PostgreSQL (Migration 003 trigger prohibits DELETE).
+            if not conn.is_postgres:
+                delete_order.insert(0, "audit_logs")
+            for tbl in delete_order:
                 conn.execute(f"DELETE FROM {tbl}")
 
         now = datetime.now(timezone.utc).isoformat()
@@ -164,28 +170,34 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
             },
         ]
 
+        cap_col = col_capabilities()
+        fac_col = col_facilities()
+        geo_col = col_geojson()
+        b_true = bool_param(True)
+        b_false = bool_param(False)
+
         for t in teams_data:
             conn.execute(
-                """
+                f"""
                 INSERT INTO rescue_teams (
-                  id, code, name, leader_name, contact_phone, contact_email, capabilities_json,
+                  id, code, name, leader_name, contact_phone, contact_email, {cap_col},
                   member_count, availability, status, current_lat, current_lng, location_label,
                   location_source, location_updated_at, is_demo, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, ?, ?, ?)
                 """,
                 (
                     t["id"], t["code"], t["name"], t["leader_name"], t["contact_phone"],
-                    t["contact_email"], json.dumps(t["capabilities"]), t["member_count"],
+                    t["contact_email"], array_param(t["capabilities"]), t["member_count"],
                     t["availability"], t["status"], t["lat"], t["lng"], t["location_label"],
-                    _iso_ago(0.4), now, now,
+                    _iso_ago(0.4), b_true, now, now,
                 ),
             )
             conn.execute(
                 """
                 INSERT INTO team_members (id, team_id, full_name, specialty, phone, is_leader, is_active, is_demo, created_at)
-                VALUES (?, ?, ?, ?, ?, 1, 1, 1, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (str(uuid.uuid4()), t["id"], t["leader_name"], t["capabilities"][0], t["contact_phone"], now),
+                (str(uuid.uuid4()), t["id"], t["leader_name"], t["capabilities"][0], t["contact_phone"], b_true, b_true, b_true, now),
             )
 
         # ------------------------------------------------------------------
@@ -256,16 +268,16 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
 
         for s in shelters_data:
             conn.execute(
-                """
+                f"""
                 INSERT INTO shelters (
                   id, code, name, address, district, lat, lng, total_capacity, current_occupancy,
-                  contact_person, contact_phone, operational_status, facilities_json, is_demo, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                  contact_person, contact_phone, operational_status, {fac_col}, is_demo, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     s["id"], s["code"], s["name"], s["address"], s["district"], s["lat"], s["lng"],
                     s["total_capacity"], s["current_occupancy"], s["contact_person"], s["contact_phone"],
-                    s["operational_status"], json.dumps(s["facilities"]), now, now,
+                    s["operational_status"], array_param(s["facilities"]), b_true, now, now,
                 ),
             )
 
@@ -293,7 +305,7 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
 
         for shl_id, rtype, name, unit, qty, min_th, est_daily in resources_seed:
             rid = str(uuid.uuid4())
-            is_low = 1 if qty <= min_th else 0
+            is_low = bool_param(qty <= min_th)
             conn.execute(
                 """
                 INSERT INTO shelter_resources (
@@ -355,9 +367,9 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                 INSERT INTO profiles (
                   id, email, full_name, role, organization, password_hash,
                   assigned_team_id, assigned_shelter_id, is_active, is_demo, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (pid, email, fname, role, org, phash, tid, sid, now, now),
+                (pid, email, fname, role, org, phash, tid, sid, b_true, b_true, now, now),
             )
 
         # ------------------------------------------------------------------
@@ -403,11 +415,11 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
             ],
         }
         conn.execute(
-            """
+            f"""
             INSERT INTO satellite_observations (
               id, provider, mission_or_product, hazard_type, region_name, acquisition_date,
-              last_updated, verification_status, confidence_label, geojson_json, metadata_json, is_demo
-            ) VALUES (?, ?, ?, 'flood_extent', ?, ?, ?, 'demo_simulated', ?, ?, ?, 1)
+              last_updated, verification_status, confidence_label, {geo_col}, metadata_json, is_demo
+            ) VALUES (?, ?, ?, 'flood_extent', ?, ?, ?, 'demo_simulated', ?, ?, ?, ?)
             """,
             (
                 flood_obs_id,
@@ -419,6 +431,7 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                 "Simulated SAR backscatter threshold (DEMO ONLY — NOT live satellite data)",
                 json.dumps(flood_geojson),
                 json.dumps({"orbit": "Descending", "polarization": "VH/VV", "total_area_sqkm": 41.0, "demo_disclaimer": "Synthetic polygon representing illustrative flood corridor"}),
+                b_true,
             ),
         )
 
@@ -434,11 +447,11 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
             ],
         }
         conn.execute(
-            """
+            f"""
             INSERT INTO satellite_observations (
               id, provider, mission_or_product, hazard_type, region_name, acquisition_date,
-              last_updated, verification_status, confidence_label, geojson_json, metadata_json, is_demo
-            ) VALUES (?, ?, ?, 'active_fire', ?, ?, ?, 'demo_simulated', ?, ?, ?, 1)
+              last_updated, verification_status, confidence_label, {geo_col}, metadata_json, is_demo
+            ) VALUES (?, ?, ?, 'active_fire', ?, ?, ?, 'demo_simulated', ?, ?, ?, ?)
             """,
             (
                 fire_obs_id,
@@ -450,6 +463,7 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                 "Synthetic demonstration hotspots — configure NASA_FIRMS_MAP_KEY for live data",
                 json.dumps(fire_geojson),
                 json.dumps({"note": "Demo only"}),
+                b_true,
             ),
         )
 
@@ -467,9 +481,9 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                 INSERT INTO disaster_hotspots (
                   id, observation_id, hazard_type, lat, lng, severity, confidence,
                   detected_at, source_provider, verification_status, label, metadata_json, is_demo
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, '{}', 1)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, '{}', ?)
                 """,
-                (str(uuid.uuid4()), obs_id, htype, lat, lng, sev, conf, _iso_ago(hrs), prov, lbl),
+                (str(uuid.uuid4()), obs_id, htype, lat, lng, sev, conf, _iso_ago(hrs), prov, lbl, b_true),
             )
 
         # ------------------------------------------------------------------
@@ -684,16 +698,16 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
                   food_water_required, reporter_name, reporter_contact, submitted_at, status,
                   verified_category, final_priority, verified_by, verified_at, resolution_notes,
                   resolved_at, is_demo, data_source, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'DEMO_SCENARIO_ASSAM_FLOOD_2026', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo_simulated', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DEMO_SCENARIO_ASSAM_FLOOD_2026', ?, ?)
                 """,
                 (
                     item["id"], item["code"], item["category"], item["title"], item["desc"],
                     item["addr"], item["district"], item["lat"], item["lng"], item["affected"],
-                    1 if item["trapped"] else 0, 1 if item["medical"] else 0, 1 if item["fw"] else 0,
+                    bool_param(item["trapped"]), bool_param(item["medical"]), bool_param(item["fw"]),
                     item["reporter"], item["contact"], sub_ts, item["status"],
                     ai["predicted_category"] if verified_by else None,
                     ai["recommended_priority"],
-                    verified_by, verified_at, item.get("resolution"), resolved_at, sub_ts, now,
+                    verified_by, verified_at, item.get("resolution"), resolved_at, b_true, sub_ts, now,
                 ),
             )
 
@@ -717,17 +731,17 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
             conn.execute(
                 """
                 INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by_role, reason, is_public, created_at)
-                VALUES (?, ?, NULL, 'reported', 'citizen', 'Submitted via DEMO scenario generator', 1, ?)
+                VALUES (?, ?, NULL, 'reported', 'citizen', 'Submitted via DEMO scenario generator', ?, ?)
                 """,
-                (str(uuid.uuid4()), item["id"], sub_ts),
+                (str(uuid.uuid4()), item["id"], b_true, sub_ts),
             )
             if item["status"] != "reported":
                 conn.execute(
                     """
                     INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by, changed_by_role, reason, is_public, created_at)
-                    VALUES (?, ?, 'reported', ?, ?, 'admin', 'Demo scenario progression', 1, ?)
+                    VALUES (?, ?, 'reported', ?, ?, 'admin', 'Demo scenario progression', ?, ?)
                     """,
-                    (str(uuid.uuid4()), item["id"], item["status"], verified_by, _iso_ago(max(0.1, item["hours"] - 0.3))),
+                    (str(uuid.uuid4()), item["id"], item["status"], verified_by, b_true, _iso_ago(max(0.1, item["hours"] - 0.3))),
                 )
 
             if item.get("team_id"):
@@ -771,9 +785,9 @@ def seed_demo_data(force_reset: bool = False) -> Dict[str, Any]:
             conn.execute(
                 """
                 INSERT INTO notifications (id, recipient_role, severity, title, message, link_path, is_read, created_at)
-                VALUES (?, 'admin', ?, ?, ?, ?, 0, ?)
+                VALUES (?, 'admin', ?, ?, ?, ?, ?, ?)
                 """,
-                (str(uuid.uuid4()), sev, title, msg, link, now),
+                (str(uuid.uuid4()), sev, title, msg, link, b_false, now),
             )
 
         conn.execute(

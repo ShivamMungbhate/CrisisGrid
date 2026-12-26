@@ -8,12 +8,12 @@ Strictly additive:
 from __future__ import annotations
 
 import json
-import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.core.audit import log_audit, utc_now_iso
+from app.db.adapter import UniqueConstraintError, bool_param, col_geojson
 from app.db.database import get_db
 from app.services.satellite import firms
 
@@ -64,13 +64,14 @@ def persist_firms_records(
             ]
             latest_acq = fetch_result.get("latest_detected_at") or now
             observation_id = str(uuid.uuid4())
+            geo_col = col_geojson()
             conn.execute(
-                """
+                f"""
                 INSERT INTO satellite_observations (
                   id, provider, mission_or_product, hazard_type, region_name,
                   acquisition_date, last_updated, verification_status,
-                  confidence_label, geojson_json, metadata_json, is_demo
-                ) VALUES (?, ?, ?, 'active_fire', ?, ?, ?, 'auto_detected', ?, ?, ?, 0)
+                  confidence_label, {geo_col}, metadata_json, is_demo
+                ) VALUES (?, ?, ?, 'active_fire', ?, ?, ?, 'auto_detected', ?, ?, ?, ?)
                 """,
                 (
                     observation_id,
@@ -88,6 +89,7 @@ def persist_firms_records(
                         "fetched_count": len(records),
                         "skipped_rows": fetch_result.get("skipped_rows", 0),
                     }),
+                    bool_param(False),
                 ),
             )
 
@@ -112,30 +114,63 @@ def persist_firms_records(
                 "bbox": bbox,
             }
             try:
-                conn.execute(
-                    """
-                    INSERT INTO disaster_hotspots (
-                      id, observation_id, hazard_type, lat, lng, severity, confidence,
-                      detected_at, source_provider, verification_status, label,
-                      metadata_json, is_demo, external_key
-                    ) VALUES (?, ?, 'fire', ?, ?, ?, ?, ?, ?, 'auto_detected', ?, ?, 0, ?)
-                    """,
-                    (
-                        str(uuid.uuid4()),
-                        observation_id,
-                        r["lat"],
-                        r["lng"],
-                        r["severity"],
-                        r["confidence"],
-                        r["detected_at"],
-                        provider_label,
-                        r["label"],
-                        json.dumps(meta),
-                        r["external_key"],
-                    ),
-                )
-                inserted += 1
-            except sqlite3.IntegrityError:
+                if conn.is_postgres:
+                    # Atomic upsert avoids raising inside an open Postgres transaction
+                    cur = conn.execute(
+                        """
+                        INSERT INTO disaster_hotspots (
+                          id, observation_id, hazard_type, lat, lng, severity, confidence,
+                          detected_at, source_provider, verification_status, label,
+                          metadata_json, is_demo, external_key
+                        ) VALUES (?, ?, 'fire', ?, ?, ?, ?, ?, ?, 'auto_detected', ?, ?, ?, ?)
+                        ON CONFLICT (external_key) WHERE external_key IS NOT NULL DO NOTHING
+                        """,
+                        (
+                            str(uuid.uuid4()),
+                            observation_id,
+                            r["lat"],
+                            r["lng"],
+                            r["severity"],
+                            r["confidence"],
+                            r["detected_at"],
+                            provider_label,
+                            r["label"],
+                            json.dumps(meta),
+                            bool_param(False),
+                            r["external_key"],
+                        ),
+                    )
+                    if cur.rowcount == 1:
+                        inserted += 1
+                    else:
+                        duplicates_skipped += 1
+                else:
+                    with conn.savepoint():
+                        conn.execute(
+                            """
+                            INSERT INTO disaster_hotspots (
+                              id, observation_id, hazard_type, lat, lng, severity, confidence,
+                              detected_at, source_provider, verification_status, label,
+                              metadata_json, is_demo, external_key
+                            ) VALUES (?, ?, 'fire', ?, ?, ?, ?, ?, ?, 'auto_detected', ?, ?, ?, ?)
+                            """,
+                            (
+                                str(uuid.uuid4()),
+                                observation_id,
+                                r["lat"],
+                                r["lng"],
+                                r["severity"],
+                                r["confidence"],
+                                r["detected_at"],
+                                provider_label,
+                                r["label"],
+                                json.dumps(meta),
+                                bool_param(False),
+                                r["external_key"],
+                            ),
+                        )
+                    inserted += 1
+            except UniqueConstraintError:
                 duplicates_skipped += 1
 
     # Remove empty observation wrapper if every record in this batch was already stored

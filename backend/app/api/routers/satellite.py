@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.config import settings
 from app.core.security import require_roles
+from app.db.adapter import bool_param, col_geojson, is_postgres_mode, json_value
 from app.db.database import get_db
 from app.services.satellite import bhuvan, copernicus, correlation, firms, firms_sync
 from app.services.satellite.registry import list_provider_statuses
@@ -36,7 +37,7 @@ def _load_hotspots(conn) -> List[Dict[str, Any]]:
             "source_provider": h["source_provider"],
             "verification_status": h["verification_status"],
             "label": h["label"],
-            "metadata": json.loads(h["metadata_json"] or "{}"),
+            "metadata": json_value(h["metadata_json"], {}),
             "is_demo": bool(h["is_demo"]),
         })
     return hotspots
@@ -57,11 +58,14 @@ def get_satellite_layers(user: Dict[str, Any] = Depends(require_roles("admin", "
         hotspots = _load_hotspots(conn)
         last_live = conn.execute(
             "SELECT last_updated, acquisition_date, provider FROM satellite_observations "
-            "WHERE is_demo = 0 AND hazard_type = 'active_fire' ORDER BY last_updated DESC LIMIT 1"
+            "WHERE is_demo = ? AND hazard_type = 'active_fire' ORDER BY last_updated DESC LIMIT 1",
+            (bool_param(False),),
         ).fetchone()
 
+    geo_col = col_geojson()
     observations = []
-    for o in obs_rows:
+    for o_raw in obs_rows:
+        o = dict(o_raw)
         age_hours, is_stale = firms.compute_staleness(o["acquisition_date"])
         observations.append({
             "id": o["id"],
@@ -75,8 +79,8 @@ def get_satellite_layers(user: Dict[str, Any] = Depends(require_roles("admin", "
             "is_stale": is_stale,
             "verification_status": o["verification_status"],
             "confidence_label": o["confidence_label"],
-            "geojson": json.loads(o["geojson_json"] or "{}"),
-            "metadata": json.loads(o["metadata_json"] or "{}"),
+            "geojson": json_value(o.get(geo_col, o.get("geojson_json")), {}),
+            "metadata": json_value(o["metadata_json"], {}),
             "is_demo": bool(o["is_demo"]),
         })
 
@@ -148,10 +152,21 @@ def list_incident_hotspot_correlations(
 ):
     """Advisory spatial proximity check between active incidents and stored satellite hotspots."""
     with get_db() as conn:
-        hotspots = _load_hotspots(conn)
         if user["role"] == "rescue_member":
             if not user.get("assigned_team_id"):
-                return correlation.correlate_incidents_with_hotspots([], hotspots, radius_km, max_hours, include_demo)
+                if is_postgres_mode():
+                    result = correlation.correlate_incidents_with_hotspots_postgis(
+                        conn=conn,
+                        incidents=[],
+                        radius_km=radius_km,
+                        max_hours=max_hours,
+                        include_demo=include_demo,
+                    )
+                    return result
+                hotspots = _load_hotspots(conn)
+                result = correlation.correlate_incidents_with_hotspots([], hotspots, radius_km, max_hours, include_demo)
+                result["spatial_engine"] = "haversine_sqlite"
+                return result
             inc_rows = conn.execute(
                 """
                 SELECT * FROM incidents
@@ -162,14 +177,26 @@ def list_incident_hotspot_correlations(
         else:
             inc_rows = conn.execute("SELECT * FROM incidents").fetchall()
 
-    incidents = [dict(r) for r in inc_rows]
-    return correlation.correlate_incidents_with_hotspots(
+        incidents = [dict(r) for r in inc_rows]
+        if is_postgres_mode():
+            return correlation.correlate_incidents_with_hotspots_postgis(
+                conn=conn,
+                incidents=incidents,
+                radius_km=radius_km,
+                max_hours=max_hours,
+                include_demo=include_demo,
+            )
+        hotspots = _load_hotspots(conn)
+
+    result = correlation.correlate_incidents_with_hotspots(
         incidents=incidents,
         hotspots=hotspots,
         radius_km=radius_km,
         max_hours=max_hours,
         include_demo=include_demo,
     )
+    result["spatial_engine"] = "haversine_sqlite"
+    return result
 
 
 @router.get("/correlations/incident/{incident_id}")
@@ -192,15 +219,25 @@ def get_incident_hotspot_correlation(
             ).fetchone()
             if not assigned:
                 raise HTTPException(status_code=403, detail="Access denied: incident is not assigned to your team.")
+        if is_postgres_mode():
+            return correlation.query_nearby_hotspots_postgis(
+                conn=conn,
+                incident=dict(inc_row),
+                radius_km=radius_km,
+                max_hours=max_hours,
+                include_demo=include_demo,
+            )
         hotspots = _load_hotspots(conn)
 
-    return correlation.find_nearby_hotspots_for_incident(
+    result = correlation.find_nearby_hotspots_for_incident(
         incident=dict(inc_row),
         hotspots=hotspots,
         radius_km=radius_km,
         max_hours=max_hours,
         include_demo=include_demo,
     )
+    result["spatial_engine"] = "haversine_sqlite"
+    return result
 
 
 @router.get("/live/copernicus")

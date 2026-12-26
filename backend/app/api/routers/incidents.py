@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from app.core.audit import create_notification, log_audit, utc_now_iso
 from app.core.config import settings
 from app.core.security import get_optional_user, rate_limit, require_roles
+from app.db.adapter import bool_param, json_value, like_op
 from app.db.database import get_db
 from app.schemas.models import IncidentCreateRequest, IncidentUpdateRequest
 from app.services.ai.duplicate_detector import compute_image_dhash
@@ -71,12 +72,12 @@ def _serialize_incident(conn, row: Any, include_private: bool = True) -> Dict[st
         inc["ai_analysis"] = {
             "predicted_category": ai_row["predicted_category"],
             "category_confidence": ai_row["category_confidence"],
-            "top_categories": json.loads(ai_row["top_categories_json"] or "[]"),
+            "top_categories": json_value(ai_row["top_categories_json"], []),
             "recommended_priority": ai_row["recommended_priority"],
             "priority_score": ai_row["priority_score"],
-            "priority_factors": json.loads(ai_row["priority_factors_json"] or "[]"),
+            "priority_factors": json_value(ai_row["priority_factors_json"], []),
             "ai_summary": ai_row["ai_summary"],
-            "potential_duplicates": json.loads(ai_row["potential_duplicates_json"] or "[]"),
+            "potential_duplicates": json_value(ai_row["potential_duplicates_json"], []),
             "model_name": ai_row["model_name"],
             "similarity_engine": ai_row["similarity_engine"],
             "disclaimer": ai_row["disclaimer"],
@@ -108,16 +109,21 @@ def _serialize_incident(conn, row: Any, include_private: bool = True) -> Dict[st
     ).fetchall()
     inc["assignments"] = [dict(r) for r in assign_rows]
 
+    hist_params: list = [inc["id"]]
+    pub_clause = ""
+    if not include_private:
+        pub_clause = "AND is_public = ?"
+        hist_params.append(bool_param(True))
     hist_rows = conn.execute(
-        """
+        f"""
         SELECT id, from_status, to_status, changed_by_role, reason, is_public, created_at
         FROM incident_status_history
-        WHERE incident_id = ? {pub}
+        WHERE incident_id = ? {pub_clause}
         ORDER BY created_at ASC
-        """.format(pub="" if include_private else "AND is_public = 1"),
-        (inc["id"],),
+        """,
+        hist_params,
     ).fetchall()
-    inc["status_history"] = [dict(h) for h in hist_rows]
+    inc["status_history"] = [{**dict(h), "is_public": bool(h["is_public"])} for h in hist_rows]
 
     if not include_private:
         inc.pop("internal_notes", None)
@@ -231,16 +237,16 @@ async def submit_public_incident(
               lat, lng, location_source, people_affected, anyone_trapped, medical_required,
               food_water_required, reporter_name, reporter_contact, reported_by_profile_id,
               submitted_at, status, final_priority, is_demo, data_source, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai_analysed', ?, 0, 'citizen_portal', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai_analysed', ?, ?, 'citizen_portal', ?, ?)
             """,
             (
                 inc_id, tracking_code, validated.reported_category, validated.title,
                 validated.description, validated.location_address, validated.district,
                 validated.lat, validated.lng, validated.location_source, validated.people_affected,
-                1 if validated.anyone_trapped else 0, 1 if validated.medical_required else 0,
-                1 if validated.food_water_required else 0, validated.reporter_name,
+                bool_param(validated.anyone_trapped), bool_param(validated.medical_required),
+                bool_param(validated.food_water_required), validated.reporter_name,
                 validated.reporter_contact, user["id"] if user else None, now,
-                ai["recommended_priority"], now, now,
+                ai["recommended_priority"], bool_param(False), now, now,
             ),
         )
 
@@ -280,16 +286,16 @@ async def submit_public_incident(
         conn.execute(
             """
             INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by_role, reason, is_public, created_at)
-            VALUES (?, ?, NULL, 'reported', 'citizen', 'Emergency report submitted by citizen', 1, ?)
+            VALUES (?, ?, NULL, 'reported', 'citizen', 'Emergency report submitted by citizen', ?, ?)
             """,
-            (str(uuid.uuid4()), inc_id, now),
+            (str(uuid.uuid4()), inc_id, bool_param(True), now),
         )
         conn.execute(
             """
             INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by_role, reason, is_public, created_at)
-            VALUES (?, ?, 'reported', 'ai_analysed', 'system', 'Automated baseline AI triage completed (awaiting human verification)', 1, ?)
+            VALUES (?, ?, 'reported', 'ai_analysed', 'system', 'Automated baseline AI triage completed (awaiting human verification)', ?, ?)
             """,
-            (str(uuid.uuid4()), inc_id, now),
+            (str(uuid.uuid4()), inc_id, bool_param(True), now),
         )
 
     sev = "critical" if ai["recommended_priority"] == "critical" else ("warning" if ai["recommended_priority"] == "high" else "info")
@@ -371,10 +377,11 @@ def list_incidents(
         params.extend([category, category])
     if is_demo is not None:
         query += " AND is_demo = ?"
-        params.append(1 if is_demo else 0)
+        params.append(bool_param(is_demo))
     if search:
         like = f"%{search.strip()}%"
-        query += " AND (tracking_code LIKE ? OR title LIKE ? OR description LIKE ? OR location_address LIKE ? OR district LIKE ?)"
+        op = like_op()
+        query += f" AND (tracking_code {op} ? OR title {op} ? OR description {op} ? OR location_address {op} ? OR district {op} ?)"
         params.extend([like, like, like, like, like])
 
     query += " ORDER BY submitted_at DESC LIMIT ?"
@@ -443,11 +450,11 @@ def update_incident_admin(
             conn.execute(
                 """
                 INSERT INTO incident_status_history (id, incident_id, from_status, to_status, changed_by, changed_by_role, reason, is_public, created_at)
-                VALUES (?, ?, ?, ?, ?, 'admin', ?, 1, ?)
+                VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, ?)
                 """,
                 (
                     str(uuid.uuid4()), incident_id, row["status"], payload.status,
-                    user["id"], payload.reason or f"Updated by administrator to {payload.status}", now,
+                    user["id"], payload.reason or f"Updated by administrator to {payload.status}", bool_param(True), now,
                 ),
             )
 
@@ -457,8 +464,8 @@ def update_incident_admin(
             audit_details["verified_category"] = payload.verified_category
 
         if payload.final_priority is not None and payload.final_priority != row["final_priority"]:
-            updates.extend(["final_priority = ?", "priority_overridden = 1", "priority_override_reason = ?"])
-            params.extend([payload.final_priority, payload.priority_override_reason or "Administrator override"])
+            updates.extend(["final_priority = ?", "priority_overridden = ?", "priority_override_reason = ?"])
+            params.extend([payload.final_priority, bool_param(True), payload.priority_override_reason or "Administrator override"])
             audit_details["priority_override"] = {
                 "from": row["final_priority"],
                 "to": payload.final_priority,
@@ -494,13 +501,21 @@ def serve_attachment(
     user: Dict[str, Any] = Depends(require_roles("admin", "rescue_member", "shelter_manager")),
 ):
     with get_db() as conn:
+        if user["role"] == "rescue_member":
+            assigned = conn.execute(
+                "SELECT 1 FROM team_assignments WHERE incident_id = ? AND team_id = ?",
+                (incident_id, user.get("assigned_team_id")),
+            ).fetchone()
+            if not assigned:
+                raise HTTPException(status_code=403, detail="Access denied: incident is not assigned to your team.")
         row = conn.execute(
             "SELECT * FROM incident_attachments WHERE id = ? AND incident_id = ?",
             (attachment_id, incident_id),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Attachment not found.")
-    file_path = (settings.UPLOAD_DIR / row["storage_path"]).resolve()
-    if not str(file_path).startswith(str(settings.UPLOAD_DIR)) or not file_path.exists():
+    upload_root = settings.UPLOAD_DIR.resolve()
+    file_path = (upload_root / row["storage_path"]).resolve()
+    if not file_path.is_relative_to(upload_root) or not file_path.exists():
         raise HTTPException(status_code=404, detail="Stored file not found.")
     return FileResponse(path=str(file_path), media_type=row["mime_type"], filename=row["original_filename"])

@@ -14,8 +14,10 @@ pandas>=2.2.0
 pillow>=10.4.0
 opencv-python-headless>=4.10.0
 
-# Optional — enable when deploying with Supabase/PostgreSQL or transformer similarity:
-# psycopg2-binary>=2.9.9
+# PostgreSQL / Supabase driver (v3)
+psycopg[binary]>=3.2.0
+
+# Optional — enable when using transformer similarity or GIS raster/vector tooling:
 # supabase>=2.7.0
 # sentence-transformers>=3.0.0
 # torch>=2.3.0

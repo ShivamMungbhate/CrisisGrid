@@ -1,16 +1,19 @@
 """Local SQLite relational database mirroring the 15-table Supabase PostgreSQL schema.
 
-When DATABASE_MODE=supabase is configured with valid SUPABASE_URL / DATABASE_URL,
-the production PostgreSQL migration in supabase/migrations/001_initial_schema.sql
-is used as the authoritative schema.
+In `DATABASE_MODE=local_sqlite` (default), `init_db()` ensures the local SQLite schema
+and additive migrations exist. In `DATABASE_MODE=postgres` or `supabase`, `init_db()`
+validates PostgreSQL connectivity and verifies that the Supabase migrations (001–003)
+have been applied — failing loudly without ever silently falling back to SQLite.
 """
 from __future__ import annotations
 
-import sqlite3
-from contextlib import contextmanager
-from typing import Iterator
-
-from app.core.config import settings
+from app.db.adapter import (
+    DatabaseConfigError,
+    DbConnection,
+    UniqueConstraintError,
+    get_db,
+    is_postgres_mode,
+)
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -259,7 +262,7 @@ CREATE TABLE IF NOT EXISTS disaster_hotspots (
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
-  actor_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+  actor_id TEXT REFERENCES profiles(id) ON DELETE RESTRICT,
   actor_email TEXT,
   actor_role TEXT,
   action TEXT NOT NULL,
@@ -271,28 +274,22 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 """
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(settings.SQLITE_DB_PATH), timeout=15.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
-    return conn
-
-
-@contextmanager
-def get_db() -> Iterator[sqlite3.Connection]:
-    conn = _connect()
-    try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
 def init_db() -> None:
+    if is_postgres_mode():
+        # Verify PostgreSQL connectivity & that migrations are already applied (fail loudly)
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_name = 'incidents') AS ok"
+            ).fetchone()
+            if not row or not row["ok"]:
+                raise DatabaseConfigError(
+                    "Connected to PostgreSQL, but 'public.incidents' does not exist. "
+                    "Apply supabase/migrations/001_initial_schema.sql, 002_firms_external_key.sql, "
+                    "and 003_postgis_triggers_rls_fks.sql before starting the API."
+                )
+        return
+
     with get_db() as conn:
         conn.executescript(SCHEMA_SQL)
         # Safe additive migration for existing SQLite databases (preserves all demo/live rows)
@@ -312,3 +309,6 @@ def init_db() -> None:
             ON disaster_hotspots(is_demo, detected_at DESC)
             """
         )
+
+
+__all__ = ["get_db", "init_db", "DbConnection", "DatabaseConfigError", "UniqueConstraintError", "is_postgres_mode"]
