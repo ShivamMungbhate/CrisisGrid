@@ -10,12 +10,13 @@ body {
   background-color: #090e1a;
   color: #f1f5f9;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  overflow-x: hidden;
 }
 
 /* Scrollbar styling for command-centre panels */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: #090e1a;
@@ -28,10 +29,13 @@ body {
   background: #334768;
 }
 
-/* Leaflet dark ops styling */
+/* Leaflet dark navy emergency operations theme (zero API-key watermarks) */
 .leaflet-container {
   background: #0a1222;
   font-family: inherit;
+}
+.crisis-map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(94%) saturate(65%);
 }
 .leaflet-popup-content-wrapper {
   background: #0f1627 !important;
@@ -52,7 +56,7 @@ body {
   background-color: #1a2540 !important;
 }
 .leaflet-control-attribution {
-  background: rgba(9, 14, 26, 0.82) !important;
+  background: rgba(9, 14, 26, 0.85) !important;
   color: #94a3b8 !important;
   font-size: 10px !important;
 }
@@ -65,15 +69,21 @@ body {
     @apply bg-ops-panel border border-ops-border rounded-lg;
   }
   .ops-input {
-    @apply w-full bg-ops-surface border border-ops-border rounded-md px-3 py-2 text-sm text-ops-text placeholder:text-ops-dim focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition;
+    @apply w-full bg-ops-surface border border-ops-borderStrong rounded-md px-3 py-2 text-sm text-ops-text placeholder:text-ops-dim focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 transition;
+  }
+  .ops-select {
+    @apply bg-ops-surface border border-ops-borderStrong rounded-md px-2.5 py-1.5 text-xs text-ops-text focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 transition;
   }
   .ops-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-2 text-sm font-medium text-white transition;
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-2 text-xs sm:text-sm font-medium text-white transition;
   }
   .ops-btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-md bg-ops-surface hover:bg-ops-elevated border border-ops-borderStrong disabled:opacity-50 px-3.5 py-2 text-sm font-medium text-ops-text transition;
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-ops-surface hover:bg-ops-elevated border border-ops-borderStrong disabled:opacity-50 px-3 py-2 text-xs sm:text-sm font-medium text-ops-text transition;
   }
   .ops-btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-md bg-red-600 hover:bg-red-500 disabled:opacity-50 px-3.5 py-2 text-sm font-medium text-white transition;
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-red-600 hover:bg-red-500 disabled:opacity-50 px-3.5 py-2 text-xs sm:text-sm font-medium text-white transition;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }

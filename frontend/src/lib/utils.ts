@@ -37,18 +37,30 @@ export function humanize(value?: string | null): string {
   return value.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/** Priority sort rank (lowest number = highest operational urgency). */
+export const PRIORITY_RANK: Record<string, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+/**
+ * Strict priority semantics (dark translucent pills, always paired with a text label):
+ * Critical -> Red | High -> Orange | Medium -> Amber | Low -> Green
+ */
 export function priorityBadgeClass(priority?: PriorityLevel | string | null): string {
   switch (priority) {
     case "critical":
-      return "bg-red-500/15 text-red-400 border-red-500/35";
+      return "bg-red-500/15 text-red-400 border-red-500/40";
     case "high":
-      return "bg-orange-500/15 text-orange-400 border-orange-500/35";
+      return "bg-orange-500/15 text-orange-400 border-orange-500/40";
     case "medium":
-      return "bg-yellow-500/15 text-yellow-300 border-yellow-500/35";
+      return "bg-amber-500/15 text-amber-300 border-amber-500/40";
     case "low":
-      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/35";
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/40";
     default:
-      return "bg-slate-500/15 text-slate-300 border-slate-500/30";
+      return "bg-slate-500/15 text-slate-300 border-slate-500/35";
   }
 }
 
@@ -59,7 +71,7 @@ export function priorityColorHex(priority?: PriorityLevel | string | null): stri
     case "high":
       return "#F97316";
     case "medium":
-      return "#EAB308";
+      return "#F59E0B";
     case "low":
       return "#22C55E";
     default:
@@ -67,22 +79,24 @@ export function priorityColorHex(priority?: PriorityLevel | string | null): stri
   }
 }
 
+/**
+ * Strict status semantics using ONE coherent accent (blue) + semantic green/amber/neutral:
+ * Resolved -> Green | Verified / Team Assigned / In Progress -> Blue | Under Verification / AI Analysed / Duplicate -> Amber | Reported / Rejected -> Slate
+ */
 export function statusBadgeClass(status?: IncidentStatus | string | null): string {
   switch (status) {
     case "resolved":
-      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/35";
+    case "verified":
     case "team_assigned":
     case "in_progress":
-      return "bg-blue-500/15 text-blue-400 border-blue-500/30";
-    case "verified":
-      return "bg-cyan-500/15 text-cyan-300 border-cyan-500/30";
+      return "bg-blue-500/15 text-blue-300 border-blue-500/35";
     case "under_verification":
     case "ai_analysed":
-      return "bg-amber-500/15 text-amber-300 border-amber-500/30";
     case "duplicate":
-      return "bg-purple-500/15 text-purple-300 border-purple-500/30";
+      return "bg-amber-500/15 text-amber-300 border-amber-500/35";
     case "rejected":
-      return "bg-slate-600/25 text-slate-400 border-slate-500/30";
+      return "bg-slate-600/20 text-slate-400 border-slate-500/30";
     default:
       return "bg-slate-500/15 text-slate-300 border-slate-500/30";
   }

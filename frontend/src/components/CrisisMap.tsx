@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
-import { Layers } from "lucide-react";
+import { Crosshair, Layers } from "lucide-react";
 import type { DisasterHotspot, Facility, Incident, RescueTeam, SatelliteObservation, Shelter } from "@/lib/types";
 import { humanize, priorityColorHex } from "@/lib/utils";
 
@@ -28,7 +28,7 @@ export default function CrisisMap({
   observations = [],
   hotspots = [],
   facilities = [],
-  heightClass = "h-[460px]",
+  heightClass = "h-[440px]",
   onSelectIncident,
   center = [26.165, 91.63],
   zoom = 11,
@@ -75,17 +75,24 @@ export default function CrisisMap({
     };
   }, []);
 
-  // Switch basemap tiles (respecting attribution)
+  // Switch basemap tiles — OpenStreetMap (CSS dark-ops filter for dark mode) avoids CARTO API-key watermarks
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const container = map.getContainer();
+    if (basemap === "dark") {
+      container.classList.add("crisis-map-dark");
+    } else {
+      container.classList.remove("crisis-map-dark");
+    }
+
     if (basemapRef.current) {
       map.removeLayer(basemapRef.current);
     }
     const defs: Record<BasemapKey, { url: string; attr: string }> = {
       dark: {
-        url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-        attr: "&copy; OpenStreetMap &copy; CARTO",
+        url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        attr: "&copy; OpenStreetMap contributors (Dark ops filter)",
       },
       street: {
         url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -93,7 +100,7 @@ export default function CrisisMap({
       },
       satellite: {
         url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        attr: "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics (NOT live)",
+        attr: "Tiles &copy; Esri &mdash; NOT live satellite imagery",
       },
     };
     const cfg = defs[basemap];
@@ -125,23 +132,23 @@ export default function CrisisMap({
           style: (feature) => {
             const sev = (feature?.properties as Record<string, string>)?.severity;
             return {
-              color: sev === "critical" ? "#38bdf8" : "#60a5fa",
+              color: sev === "critical" ? "#60a5fa" : "#3b82f6",
               weight: 1.8,
               dashArray: obs.is_demo ? "5,4" : undefined,
-              fillColor: "#0ea5e9",
-              fillOpacity: sev === "critical" ? 0.28 : 0.18,
+              fillColor: "#2563eb",
+              fillOpacity: sev === "critical" ? 0.28 : 0.16,
             };
           },
           onEachFeature: (feature, layer) => {
             const props = (feature.properties || {}) as Record<string, unknown>;
             layer.bindPopup(
-              `<div style="font-size:12px;line-height:1.4">
-                <div style="font-weight:600;color:#38bdf8">${props.name || obs.region_name}</div>
+              `<div style="font-size:12px;line-height:1.45">
+                <div style="font-weight:600;color:#60a5fa">${props.name || obs.region_name}</div>
                 <div style="color:#94a3b8;margin-top:3px">Provider: ${obs.provider}</div>
                 <div style="color:#94a3b8">Product: ${obs.mission_or_product}</div>
                 <div style="color:#94a3b8">Status: <strong style="color:#fbbf24">${humanize(obs.verification_status)}</strong></div>
-                <div style="color:#94a3b8">Acquisition: ${new Date(obs.acquisition_date).toLocaleString("en-IN")}</div>
-                ${obs.is_demo ? `<div style="margin-top:4px;color:#fbbf24;font-size:10px;font-weight:600">⚠ DEMONSTRATION POLYGON — NOT LIVE IMAGERY</div>` : ""}
+                <div style="color:#94a3b8">Acquired: ${new Date(obs.acquisition_date).toLocaleString("en-IN")}</div>
+                ${obs.is_demo ? `<div style="margin-top:4px;color:#fbbf24;font-size:10px;font-weight:600">SIMULATED DEMO POLYGON — NOT LIVE IMAGERY</div>` : ""}
               </div>`
             );
           },
@@ -158,15 +165,15 @@ export default function CrisisMap({
       const isFire = h.hazard_type === "fire";
       L.circleMarker([h.lat, h.lng], {
         radius: isFire ? 9 : 7,
-        color: isFire ? "#fb923c" : "#38bdf8",
+        color: isFire ? "#f97316" : "#60a5fa",
         weight: 2,
-        fillColor: isFire ? "#ef4444" : "#0284c7",
+        fillColor: isFire ? "#ef4444" : "#2563eb",
         fillOpacity: 0.45,
       })
         .bindPopup(
-          `<div style="font-size:12px;line-height:1.4">
-            <div style="font-weight:600;color:${isFire ? "#fb923c" : "#38bdf8"}">${h.label}</div>
-            <div style="color:#94a3b8;margin-top:2px">Hazard: ${humanize(h.hazard_type)} • Severity: ${h.severity.toUpperCase()}</div>
+          `<div style="font-size:12px;line-height:1.45">
+            <div style="font-weight:600;color:${isFire ? "#fb923c" : "#60a5fa"}">${h.label}</div>
+            <div style="color:#94a3b8;margin-top:2px">Hazard: ${humanize(h.hazard_type)} &bull; Severity: ${h.severity.toUpperCase()}</div>
             <div style="color:#94a3b8">Source: ${h.source_provider}</div>
             <div style="color:#94a3b8">Detected: ${new Date(h.detected_at).toLocaleString("en-IN")}</div>
             <div style="color:#fbbf24;font-size:10px;margin-top:3px">Status: ${humanize(h.verification_status)}</div>
@@ -193,14 +200,14 @@ export default function CrisisMap({
           fillOpacity: 0.92,
         });
         marker.bindPopup(
-          `<div style="font-size:12px;line-height:1.45;min-width:200px">
+          `<div style="font-size:12px;line-height:1.45;min-width:205px">
             <div style="font-family:monospace;font-size:11px;color:#60a5fa">${inc.tracking_code} ${inc.is_demo ? "[DEMO]" : ""}</div>
             <div style="font-weight:600;margin-top:2px;color:#f1f5f9">${inc.title}</div>
             <div style="color:#94a3b8;margin-top:3px">${inc.location_address}</div>
             <div style="margin-top:4px;font-size:11px">
               <span style="color:${color};font-weight:600">${(inc.final_priority || "pending").toUpperCase()}</span>
-              &nbsp;•&nbsp;<span style="color:#cbd5e1">${humanize(inc.status)}</span>
-              &nbsp;•&nbsp;<span style="color:#94a3b8">${inc.people_affected} affected</span>
+              &nbsp;&bull;&nbsp;<span style="color:#cbd5e1">${humanize(inc.status)}</span>
+              &nbsp;&bull;&nbsp;<span style="color:#94a3b8">${inc.people_affected} affected</span>
             </div>
           </div>`
         );
@@ -259,7 +266,7 @@ export default function CrisisMap({
             <div style="font-weight:600">${s.name}</div>
             <div style="color:#94a3b8">Occupancy: ${s.current_occupancy} / ${s.total_capacity} (${s.occupancy_pct}%)</div>
             <div style="color:#94a3b8">Available space: ${s.available_space}</div>
-            ${s.low_stock_count > 0 ? `<div style="color:#f87171;font-size:11px;margin-top:2px">⚠ ${s.low_stock_count} low-stock resource alert(s)</div>` : ""}
+            ${s.low_stock_count > 0 ? `<div style="color:#f87171;font-size:11px;margin-top:2px">${s.low_stock_count} low-stock resource alert(s)</div>` : ""}
           </div>`
         )
         .addTo(grp);
@@ -279,24 +286,40 @@ export default function CrisisMap({
         iconAnchor: [9, 9],
       });
       L.marker([f.lat, f.lng], { icon })
-        .bindPopup(`<div style="font-size:12px"><strong>${f.name}</strong><div style="color:#94a3b8">${humanize(f.type)} • ${humanize(f.status)}</div></div>`)
+        .bindPopup(`<div style="font-size:12px"><strong>${f.name}</strong><div style="color:#94a3b8">${humanize(f.type)} &bull; ${humanize(f.status)}</div></div>`)
         .addTo(grp);
     });
   }, [facilities]);
+
+  const handleResetView = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const pts: [number, number][] = [];
+    incidents.forEach((i) => {
+      if (i.lat !== null && i.lng !== null) pts.push([i.lat, i.lng]);
+    });
+    shelters.forEach((s) => pts.push([s.lat, s.lng]));
+    if (pts.length > 0) {
+      map.fitBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom: 13 });
+    } else {
+      map.setView(center, zoom);
+    }
+  };
 
   return (
     <div className={`relative w-full overflow-hidden rounded-lg border border-ops-border bg-ops-panel ${heightClass}`}>
       <div ref={containerRef} className="h-full w-full z-0" />
 
-      {/* Basemap & Layer Switcher */}
-      <div className="absolute right-3 top-3 z-[400] flex flex-col items-end gap-2">
-        <div className="flex overflow-hidden rounded-md border border-ops-borderStrong bg-ops-panel/95 text-[11px] font-medium backdrop-blur">
+      {/* Basemap, Layer Switcher & Fit Control */}
+      <div className="absolute right-2.5 top-2.5 z-[400] flex flex-col items-end gap-1.5">
+        <div className="flex overflow-hidden rounded-md border border-ops-borderStrong bg-ops-panel/95 text-[11px] font-medium shadow">
           {(["dark", "street", "satellite"] as BasemapKey[]).map((bm) => (
             <button
               key={bm}
+              type="button"
               onClick={() => setBasemap(bm)}
               className={`px-2.5 py-1.5 capitalize transition ${
-                basemap === bm ? "bg-blue-600 text-white" : "text-ops-muted hover:bg-ops-surface"
+                basemap === bm ? "bg-blue-600 text-white" : "text-ops-muted hover:bg-ops-surface hover:text-ops-text"
               }`}
             >
               {bm}
@@ -304,22 +327,34 @@ export default function CrisisMap({
           ))}
         </div>
 
-        <button
-          onClick={() => setControlsOpen((o) => !o)}
-          className="flex items-center gap-1.5 rounded-md border border-ops-borderStrong bg-ops-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-ops-text shadow hover:bg-ops-surface"
-        >
-          <Layers className="h-3.5 w-3.5 text-blue-400" />
-          Layers
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleResetView}
+            title="Fit map to all incidents and shelters"
+            className="flex items-center gap-1 rounded-md border border-ops-borderStrong bg-ops-panel/95 px-2 py-1.5 text-[11px] font-medium text-ops-text shadow hover:bg-ops-surface"
+          >
+            <Crosshair className="h-3.5 w-3.5 text-blue-400" />
+            <span className="hidden sm:inline">Fit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setControlsOpen((o) => !o)}
+            className="flex items-center gap-1.5 rounded-md border border-ops-borderStrong bg-ops-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-ops-text shadow hover:bg-ops-surface"
+          >
+            <Layers className="h-3.5 w-3.5 text-blue-400" />
+            Layers
+          </button>
+        </div>
 
         {controlsOpen && (
-          <div className="w-48 rounded-md border border-ops-borderStrong bg-ops-panel/95 p-2.5 text-xs shadow-2xl backdrop-blur space-y-1.5">
+          <div className="w-48 rounded-md border border-ops-borderStrong bg-ops-panel/95 p-2.5 text-xs shadow-2xl space-y-1.5">
             {[
               { key: "incidents", label: "Citizen Incidents", color: "bg-red-500" },
-              { key: "flood_extent", label: "Flood Extent (SAR)", color: "bg-sky-400" },
+              { key: "flood_extent", label: "Flood Extent (SAR)", color: "bg-blue-400" },
               { key: "hotspots", label: "Hazard Hotspots", color: "bg-orange-400" },
               { key: "teams", label: "Rescue Teams (T)", color: "bg-blue-600" },
-              { key: "shelters", label: "Relief Shelters (S)", color: "bg-emerald-600" },
+              { key: "shelters", label: "Relief Shelters (S)", color: "bg-emerald-500" },
               { key: "facilities", label: "Hospitals / Helipads", color: "bg-slate-300" },
             ].map((item) => (
               <label key={item.key} className="flex cursor-pointer items-center gap-2 text-ops-muted hover:text-ops-text">
@@ -339,13 +374,13 @@ export default function CrisisMap({
         )}
       </div>
 
-      {/* Provenance & Legend Footer Pill */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-[400] hidden sm:flex items-center gap-3 rounded-md border border-ops-border bg-ops-panel/90 px-2.5 py-1.5 text-[10px] text-ops-muted backdrop-blur">
+      {/* Provenance & Legend Footer */}
+      <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] hidden sm:flex items-center gap-2.5 rounded-md border border-ops-border bg-ops-panel/92 px-2.5 py-1 text-[10px] text-ops-muted shadow">
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-red-500" />Critical</span>
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" />High</span>
-        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-yellow-400" />Med</span>
-        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />Safe/Resolved</span>
-        <span className="text-amber-300 font-mono">● DEMO SATELLITE OVERLAY</span>
+        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" />Medium</span>
+        <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />Resolved</span>
+        <span className="text-amber-300 font-mono">DEMO SATELLITE OVERLAY</span>
       </div>
     </div>
   );

@@ -4,7 +4,13 @@ import React, { useCallback, useEffect, useState } from "react";
 import { MapPin, Phone, Plus, Truck, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { CommandShell } from "@/components/CommandShell";
-import { DemoTag, LoadingPanel, PriorityBadge } from "@/components/ui/Badges";
+import {
+  DemoTag,
+  EmptyState,
+  ErrorState,
+  LoadingPanel,
+  PriorityBadge,
+} from "@/components/ui/Badges";
 import { apiFetch } from "@/lib/api";
 import type { RescueTeam } from "@/lib/types";
 import { humanize } from "@/lib/utils";
@@ -21,6 +27,7 @@ const ALL_CAPABILITIES = [
 export default function RescueTeamsAdminPage() {
   const [teams, setTeams] = useState<RescueTeam[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
 
   const [code, setCode] = useState("");
@@ -36,8 +43,11 @@ export default function RescueTeamsAdminPage() {
     try {
       const res = await apiFetch<{ teams: RescueTeam[] }>("/teams");
       setTeams(res.teams);
+      setError(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load rescue teams");
+      const msg = err instanceof Error ? err.message : "Failed to load rescue teams";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -101,34 +111,43 @@ export default function RescueTeamsAdminPage() {
   return (
     <CommandShell
       title="Rescue Team Management"
-      subtitle="Register emergency response units, track capabilities, availability, stations, and active human-approved assignments"
+      subtitle="Register emergency response units, capabilities, availability, and active human-approved assignments"
       breadcrumbs={[{ label: "Command Centre", href: "/command" }, { label: "Rescue Teams" }]}
       allowedRoles={["admin"]}
       actions={
-        <button onClick={() => setModalOpen(true)} className="ops-btn-primary text-xs py-1.5">
+        <button onClick={() => setModalOpen(true)} className="ops-btn-primary text-xs py-1.5 px-3">
           <Plus className="h-3.5 w-3.5" /> Register Team
         </button>
       }
     >
       {loading ? (
-        <LoadingPanel />
+        <LoadingPanel label="Loading rescue units..." />
+      ) : error ? (
+        <ErrorState message={error} onRetry={loadTeams} />
+      ) : teams.length === 0 ? (
+        <EmptyState
+          icon={<Truck className="h-5 w-5" />}
+          title="No rescue teams registered"
+          description="Register response units to assign them to verified incidents."
+          action={<button onClick={() => setModalOpen(true)} className="ops-btn-primary text-xs">Register Team</button>}
+        />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
           {teams.map((t) => (
-            <div key={t.id} className="ops-card p-4 flex flex-col justify-between space-y-4">
+            <div key={t.id} className="ops-card p-4 flex flex-col justify-between space-y-3.5">
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
                       <span className="font-mono text-xs font-bold text-blue-400">{t.code}</span>
                       {t.is_demo && <DemoTag label="DEMO" />}
                     </div>
-                    <h2 className="mt-0.5 text-sm font-semibold text-white">{t.name}</h2>
+                    <h2 className="mt-0.5 text-sm font-semibold text-white truncate">{t.name}</h2>
                   </div>
                   <select
                     value={t.availability}
                     onChange={(e) => updateAvailability(t.id, e.target.value as RescueTeam["availability"])}
-                    className="rounded border border-ops-borderStrong bg-ops-surface px-2 py-1 text-[11px] font-medium text-ops-text"
+                    className="ops-select py-1 text-[11px] font-medium shrink-0"
                   >
                     <option value="available">Available</option>
                     <option value="deployed">Deployed</option>
@@ -139,13 +158,15 @@ export default function RescueTeamsAdminPage() {
 
                 <div className="space-y-1 text-xs text-ops-muted">
                   <div className="flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5 text-ops-dim" /> Leader: <span className="text-ops-text">{t.leader_name}</span> ({t.member_count} members)
+                    <Users className="h-3.5 w-3.5 text-ops-dim shrink-0" />
+                    <span className="truncate">Leader: <span className="text-ops-text">{t.leader_name}</span> ({t.member_count})</span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <Phone className="h-3.5 w-3.5 text-ops-dim" /> {t.contact_phone}
+                    <Phone className="h-3.5 w-3.5 text-ops-dim shrink-0" /> {t.contact_phone}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-ops-dim" /> {t.location_label || "Location unset"}
+                    <MapPin className="h-3.5 w-3.5 text-ops-dim shrink-0" />
+                    <span className="truncate">{t.location_label || "Location unset"}</span>
                   </div>
                 </div>
 
@@ -158,7 +179,7 @@ export default function RescueTeamsAdminPage() {
                 </div>
               </div>
 
-              <div className="border-t border-ops-border pt-3">
+              <div className="border-t border-ops-border pt-2.5">
                 <div className="text-[10px] font-mono uppercase tracking-wider text-ops-dim mb-1.5">
                   Active Assignments ({t.active_assignments.length})
                 </div>
@@ -184,16 +205,17 @@ export default function RescueTeamsAdminPage() {
         </div>
       )}
 
-      {/* Register Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setModalOpen(false)} />
+          <div className="fixed inset-0 bg-black/75" onClick={() => setModalOpen(false)} />
           <form onSubmit={handleCreate} className="relative z-10 w-full max-w-lg ops-card p-5 space-y-4 border-ops-borderStrong">
             <div className="flex items-center justify-between border-b border-ops-border pb-3">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                 <Truck className="h-4 w-4 text-blue-400" /> Register New Rescue Team
               </h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-ops-muted"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setModalOpen(false)} className="text-ops-muted p-1" aria-label="Close">
+                <X className="h-4 w-4" />
+              </button>
             </div>
             <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div>
@@ -229,10 +251,10 @@ export default function RescueTeamsAdminPage() {
                     key={cap}
                     type="button"
                     onClick={() => toggleCapability(cap)}
-                    className={`rounded border px-2.5 py-1 text-[11px] transition ${
+                    className={`rounded border px-2.5 py-1.5 text-[11px] transition ${
                       capabilities.includes(cap)
                         ? "border-blue-500 bg-blue-600/20 text-white"
-                        : "border-ops-border bg-ops-surface text-ops-muted"
+                        : "border-ops-borderStrong bg-ops-surface text-ops-muted"
                     }`}
                   >
                     {cap}
