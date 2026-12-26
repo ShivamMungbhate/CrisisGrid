@@ -1,0 +1,79 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #090e1a;
+  color: #f1f5f9;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Scrollbar styling for command-centre panels */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #090e1a;
+}
+::-webkit-scrollbar-thumb {
+  background: #24324b;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334768;
+}
+
+/* Leaflet dark ops styling */
+.leaflet-container {
+  background: #0a1222;
+  font-family: inherit;
+}
+.leaflet-popup-content-wrapper {
+  background: #0f1627 !important;
+  color: #f1f5f9 !important;
+  border: 1px solid #2b3a55 !important;
+  border-radius: 8px !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55) !important;
+}
+.leaflet-popup-tip {
+  background: #0f1627 !important;
+}
+.leaflet-control-zoom a {
+  background-color: #0f1627 !important;
+  color: #e2e8f0 !important;
+  border-color: #1e293b !important;
+}
+.leaflet-control-zoom a:hover {
+  background-color: #1a2540 !important;
+}
+.leaflet-control-attribution {
+  background: rgba(9, 14, 26, 0.82) !important;
+  color: #94a3b8 !important;
+  font-size: 10px !important;
+}
+.leaflet-control-attribution a {
+  color: #60a5fa !important;
+}
+
+@layer utilities {
+  .ops-card {
+    @apply bg-ops-panel border border-ops-border rounded-lg;
+  }
+  .ops-input {
+    @apply w-full bg-ops-surface border border-ops-border rounded-md px-3 py-2 text-sm text-ops-text placeholder:text-ops-dim focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition;
+  }
+  .ops-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-2 text-sm font-medium text-white transition;
+  }
+  .ops-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-ops-surface hover:bg-ops-elevated border border-ops-borderStrong disabled:opacity-50 px-3.5 py-2 text-sm font-medium text-ops-text transition;
+  }
+  .ops-btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-md bg-red-600 hover:bg-red-500 disabled:opacity-50 px-3.5 py-2 text-sm font-medium text-white transition;
+  }
+}
