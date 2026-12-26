@@ -12,7 +12,9 @@ Design goals:
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any, Dict, Iterator, List, Optional, Sequence
@@ -21,12 +23,18 @@ from uuid import UUID
 
 from app.core.config import settings
 
+logger = logging.getLogger("crisisgrid.db")
+
 POSTGRES_MODES = {"postgres", "postgresql", "supabase"}
 SQLITE_MODES = {"local_sqlite", "sqlite"}
 
 
 class DatabaseConfigError(RuntimeError):
     """Raised when DATABASE_MODE is misconfigured or missing required credentials."""
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Raised on transient DB connectivity failures or pool acquisition timeouts (HTTP 503)."""
 
 
 class UniqueConstraintError(RuntimeError):
@@ -343,14 +351,19 @@ class DbCursor:
 class DbConnection:
     """Unified synchronous DB connection used by FastAPI endpoints and services."""
 
-    def __init__(self, raw_conn: Any, dialect: str) -> None:
+    def __init__(self, raw_conn: Any, dialect: str, pooled: bool = False) -> None:
         self._conn = raw_conn
         self.dialect = dialect
+        self._pooled = pooled
         self._sp_counter = 0
 
     @property
     def is_postgres(self) -> bool:
         return self.dialect == "postgres"
+
+    @property
+    def is_pooled(self) -> bool:
+        return self._pooled
 
     @contextmanager
     def savepoint(self, name: Optional[str] = None) -> Iterator[None]:
@@ -409,18 +422,257 @@ class DbConnection:
         self._conn.rollback()
 
     def close(self) -> None:
+        # Pooled connections are returned strictly by psycopg_pool's context manager.
+        if self._pooled:
+            return
         self._conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Bounded PostgreSQL connection pool (psycopg_pool) — thread-safe singleton
+# ---------------------------------------------------------------------------
+
+_pg_pool: Any = None
+_pg_pool_url: Optional[str] = None
+_pg_pool_lock = threading.Lock()
+
+
+_TRANSIENT_SQLSTATES = frozenset({"53300", "57P01", "57P02", "57P03"})
+_TRANSIENT_CLASS_NAMES = frozenset(
+    {"PoolTimeout", "PoolClosed", "ConnectionTimeout", "InterfaceError", "TooManyRequests"}
+)
+
+
+def _is_transient_pg_error(exc: Exception) -> bool:
+    """Classify transient PostgreSQL connectivity / pool failures that should return HTTP 503.
+
+    Checks SQLSTATE first (so e.g. 53300 too many clients is always transient and
+    non-transient SQL errors like 23505/42P01 are never misclassified by message text).
+    """
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    if sqlstate:
+        return sqlstate.startswith("08") or sqlstate in _TRANSIENT_SQLSTATES
+
+    name = exc.__class__.__name__
+    if name in _TRANSIENT_CLASS_NAMES:
+        return True
+    if name == "OperationalError":
+        msg = str(exc).lower()
+        return any(
+            tok in msg
+            for tok in (
+                "timeout",
+                "connection",
+                "closed",
+                "refused",
+                "reset",
+                "network",
+                "ssl",
+                "could not connect",
+                "too many clients",
+            )
+        )
+    return False
+
+
+def validate_pool_config() -> Dict[str, Any]:
+    """Validate PostgreSQL pool settings loudly without silent clamping."""
+    min_size = settings.DB_POOL_MIN_SIZE
+    max_size = settings.DB_POOL_MAX_SIZE
+    pool_timeout = settings.DB_POOL_TIMEOUT_SECONDS
+    connect_timeout = settings.DB_CONNECT_TIMEOUT_SECONDS
+    max_idle = settings.DB_POOL_MAX_IDLE_SECONDS
+    max_lifetime = settings.DB_POOL_MAX_LIFETIME_SECONDS
+    check_on_checkout = bool(settings.DB_POOL_CHECK_ON_CHECKOUT)
+
+    if isinstance(min_size, bool) or not isinstance(min_size, int) or min_size < 0:
+        raise DatabaseConfigError(f"DB_POOL_MIN_SIZE must be an integer >= 0 (got {min_size!r}).")
+    if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1:
+        raise DatabaseConfigError(f"DB_POOL_MAX_SIZE must be an integer >= 1 (got {max_size!r}).")
+    if min_size > max_size:
+        raise DatabaseConfigError(
+            f"DB_POOL_MIN_SIZE ({min_size}) cannot exceed DB_POOL_MAX_SIZE ({max_size})."
+        )
+    if pool_timeout <= 0:
+        raise DatabaseConfigError(f"DB_POOL_TIMEOUT_SECONDS must be > 0 (got {pool_timeout!r}).")
+    if connect_timeout <= 0:
+        raise DatabaseConfigError(f"DB_CONNECT_TIMEOUT_SECONDS must be > 0 (got {connect_timeout!r}).")
+    if max_idle <= 0:
+        raise DatabaseConfigError(f"DB_POOL_MAX_IDLE_SECONDS must be > 0 (got {max_idle!r}).")
+    if max_lifetime <= 0:
+        raise DatabaseConfigError(f"DB_POOL_MAX_LIFETIME_SECONDS must be > 0 (got {max_lifetime!r}).")
+    if max_idle > max_lifetime:
+        raise DatabaseConfigError(
+            f"DB_POOL_MAX_IDLE_SECONDS ({max_idle}) cannot exceed DB_POOL_MAX_LIFETIME_SECONDS ({max_lifetime})."
+        )
+
+    return {
+        "min_size": min_size,
+        "max_size": max_size,
+        "pool_timeout": pool_timeout,
+        "connect_timeout": connect_timeout,
+        "max_idle": max_idle,
+        "max_lifetime": max_lifetime,
+        "check_on_checkout": check_on_checkout,
+    }
+
+
+def _create_and_register_pg_pool(
+    mode: Optional[str] = None,
+    database_url: Optional[str] = None,
+    wait: bool = True,
+) -> Any:
+    """Create or return the active PostgreSQL ConnectionPool safely.
+
+    Always returns the exact local pool reference created/matched under `_pg_pool_lock`
+    (never rereads global `_pg_pool` unlocked). Releases `_pg_pool_lock` before calling
+    `pool.wait()` so concurrent shutdown/init calls are never stalled. If `wait=True`
+    fails, closes and clears the pool (when still current) and raises `DatabaseUnavailableError`.
+    """
+    global _pg_pool, _pg_pool_url
+    cfg = validate_database_config(mode=mode, database_url=database_url)
+    if cfg["dialect"] != "postgres":
+        return None
+
+    pool_cfg = validate_pool_config()
+
+    try:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+    except ImportError as exc:
+        raise DatabaseConfigError(
+            "PostgreSQL pooling requires 'psycopg-pool'. Install with `pip install \"psycopg-pool>=3.2.0\"`."
+        ) from exc
+
+    target_url = cfg["database_url"]
+    safe_url = redact_database_url(target_url)
+    old_pool: Any = None
+    created = False
+
+    with _pg_pool_lock:
+        existing = _pg_pool
+        if existing is not None and _pg_pool_url == target_url and not existing.closed:
+            return existing
+        if existing is not None:
+            old_pool = existing
+            _pg_pool = None
+            _pg_pool_url = None
+
+        pool = ConnectionPool(
+            conninfo=target_url,
+            min_size=pool_cfg["min_size"],
+            max_size=pool_cfg["max_size"],
+            timeout=pool_cfg["pool_timeout"],
+            max_idle=pool_cfg["max_idle"],
+            max_lifetime=pool_cfg["max_lifetime"],
+            check=ConnectionPool.check_connection if pool_cfg["check_on_checkout"] else None,
+            kwargs={
+                "row_factory": dict_row,
+                "connect_timeout": pool_cfg["connect_timeout"],
+                "autocommit": False,
+            },
+            open=True,
+            name="crisisgrid_pg_pool",
+        )
+        _pg_pool = pool
+        _pg_pool_url = target_url
+        created = True
+
+    if old_pool is not None:
+        try:
+            old_pool.close(timeout=5.0)
+        except Exception:
+            pass
+
+    if created and wait and pool_cfg["min_size"] > 0:
+        wait_timeout = max(pool_cfg["pool_timeout"], float(pool_cfg["connect_timeout"]))
+        try:
+            pool.wait(timeout=wait_timeout)
+        except Exception as exc:
+            with _pg_pool_lock:
+                if _pg_pool is pool:
+                    _pg_pool = None
+                    _pg_pool_url = None
+            try:
+                pool.close(timeout=2.0)
+            except Exception:
+                pass
+            raise DatabaseUnavailableError(
+                f"PostgreSQL pool initial warm-up failed ({safe_url}): {exc}"
+            ) from exc
+
+    if created:
+        logger.info(
+            "PostgreSQL connection pool initialized "
+            "(min_size=%d, max_size=%d, pool_timeout=%.1fs, connect_timeout=%ds, "
+            "check_on_checkout=%s, target=%s)",
+            pool_cfg["min_size"],
+            pool_cfg["max_size"],
+            pool_cfg["pool_timeout"],
+            pool_cfg["connect_timeout"],
+            pool_cfg["check_on_checkout"],
+            safe_url,
+        )
+    return pool
+
+
+def init_db_pool(
+    mode: Optional[str] = None,
+    database_url: Optional[str] = None,
+    wait: bool = True,
+) -> bool:
+    """Initialize the bounded PostgreSQL connection pool if running in Postgres mode.
+
+    No-op in `local_sqlite` mode (returns False). Raises `DatabaseConfigError` for
+    invalid configuration or `DatabaseUnavailableError` if initial warm-up fails
+    (closing and clearing the failed pool so no unusable global pool remains).
+    """
+    return _create_and_register_pg_pool(mode=mode, database_url=database_url, wait=wait) is not None
+
+
+def _get_pg_pool(mode: Optional[str] = None, database_url: Optional[str] = None) -> Any:
+    """Return an active PostgreSQL ConnectionPool reference without TOCTOU races."""
+    cfg = validate_database_config(mode=mode, database_url=database_url)
+    target_url = cfg["database_url"]
+    with _pg_pool_lock:
+        pool = _pg_pool
+        if pool is not None and _pg_pool_url == target_url and not pool.closed:
+            return pool
+    return _create_and_register_pg_pool(mode=mode, database_url=database_url, wait=False)
+
+
+def close_db_pool(timeout: float = 5.0) -> None:
+    """Cleanly close the PostgreSQL connection pool (idempotent; no-op in SQLite mode)."""
+    global _pg_pool, _pg_pool_url
+    with _pg_pool_lock:
+        pool = _pg_pool
+        _pg_pool = None
+        _pg_pool_url = None
+    if pool is not None:
+        try:
+            pool.close(timeout=timeout)
+            logger.info("PostgreSQL connection pool closed cleanly.")
+        except Exception as exc:
+            logger.warning("Error closing PostgreSQL connection pool: %s", exc)
+
+
+def get_pool_stats() -> Dict[str, Any]:
+    """Return non-sensitive pool statistics for diagnostics and tests."""
+    pool = _pg_pool
+    if pool is None or pool.closed:
+        return {"enabled": False, "dialect": get_dialect(), "stats": {}}
+    return {"enabled": True, "dialect": "postgres", "stats": dict(pool.get_stats())}
+
+
 def open_connection(mode: Optional[str] = None, database_url: Optional[str] = None) -> DbConnection:
-    """Open a new DB connection for the configured mode (fail-fast for PostgreSQL)."""
+    """Open a new standalone DB connection (outside the pool; fail-fast for PostgreSQL)."""
     cfg = validate_database_config(mode=mode, database_url=database_url)
     if cfg["dialect"] == "sqlite":
         conn = sqlite3.connect(str(settings.SQLITE_DB_PATH), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA journal_mode = WAL;")
-        return DbConnection(conn, "sqlite")
+        return DbConnection(conn, "sqlite", pooled=False)
 
     import psycopg
     from psycopg.rows import dict_row
@@ -429,12 +681,16 @@ def open_connection(mode: Optional[str] = None, database_url: Optional[str] = No
         conn = psycopg.connect(
             cfg["database_url"],
             row_factory=dict_row,
-            connect_timeout=10,
+            connect_timeout=settings.DB_CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
         )
-        return DbConnection(conn, "postgres")
+        return DbConnection(conn, "postgres", pooled=False)
     except Exception as exc:
         safe_url = redact_database_url(cfg["database_url"])
+        if _is_transient_pg_error(exc):
+            raise DatabaseUnavailableError(
+                f"PostgreSQL database temporarily unavailable ({safe_url}): {exc}"
+            ) from exc
         raise DatabaseConfigError(
             f"Failed to connect to PostgreSQL database ({safe_url}): {exc}"
         ) from exc
@@ -442,12 +698,56 @@ def open_connection(mode: Optional[str] = None, database_url: Optional[str] = No
 
 @contextmanager
 def get_db() -> Iterator[DbConnection]:
-    conn = open_connection()
+    """Yield a transactional DB connection (pooled on PostgreSQL, standalone on SQLite)."""
+    cfg = validate_database_config()
+    if cfg["dialect"] == "sqlite":
+        conn = sqlite3.connect(str(settings.SQLITE_DB_PATH), timeout=15.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        wrapped = DbConnection(conn, "sqlite", pooled=False)
+        try:
+            yield wrapped
+            wrapped.commit()
+        except Exception:
+            try:
+                wrapped.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            wrapped.close()
+        return
+
+    safe_url = redact_database_url(cfg["database_url"])
+    pool = _get_pg_pool()
     try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
+        cm = pool.connection(timeout=settings.DB_POOL_TIMEOUT_SECONDS)
+        raw_conn = cm.__enter__()
+    except Exception as exc:
+        if _is_transient_pg_error(exc):
+            raise DatabaseUnavailableError(
+                f"PostgreSQL pool acquisition failed ({safe_url}): {exc}"
+            ) from exc
+        raise DatabaseConfigError(
+            f"Failed to acquire PostgreSQL connection ({safe_url}): {exc}"
+        ) from exc
+
+    wrapped = DbConnection(raw_conn, "postgres", pooled=True)
+    exc_info = (None, None, None)
+    try:
+        yield wrapped
+        wrapped.commit()
+    except BaseException as exc:
+        exc_info = (type(exc), exc, exc.__traceback__)
+        try:
+            wrapped.rollback()
+        except Exception:
+            pass
+        if isinstance(exc, Exception) and _is_transient_pg_error(exc):
+            raise DatabaseUnavailableError(
+                f"PostgreSQL connection interrupted ({safe_url}): {exc}"
+            ) from exc
         raise
     finally:
-        conn.close()
+        cm.__exit__(*exc_info)

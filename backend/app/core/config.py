@@ -44,6 +44,17 @@ class Settings:
     SUPABASE_ANON_KEY: str = os.getenv("SUPABASE_ANON_KEY", "").strip()
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+    # PostgreSQL bounded connection pool settings (ignored in local_sqlite mode).
+    # Raw values are preserved here (no silent clamping) and validated strictly in adapter.validate_pool_config().
+    # DB_POOL_CHECK_ON_CHECKOUT=true runs ConnectionPool.check_connection on every checkout to evict
+    # stale/NAT-dropped sockets safely (+1 WAN round-trip per checkout; set false only behind a reliable local pooler).
+    DB_POOL_MIN_SIZE: int = int(os.getenv("DB_POOL_MIN_SIZE", "1"))
+    DB_POOL_MAX_SIZE: int = int(os.getenv("DB_POOL_MAX_SIZE", "8"))
+    DB_POOL_TIMEOUT_SECONDS: float = float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "15.0"))
+    DB_CONNECT_TIMEOUT_SECONDS: int = int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "10"))
+    DB_POOL_MAX_IDLE_SECONDS: float = float(os.getenv("DB_POOL_MAX_IDLE_SECONDS", "300.0"))
+    DB_POOL_MAX_LIFETIME_SECONDS: float = float(os.getenv("DB_POOL_MAX_LIFETIME_SECONDS", "1800.0"))
+    DB_POOL_CHECK_ON_CHECKOUT: bool = os.getenv("DB_POOL_CHECK_ON_CHECKOUT", "true").lower() in ("1", "true", "yes")
 
     # Optional safe first-admin bootstrap
     BOOTSTRAP_ADMIN_EMAIL: str = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip()

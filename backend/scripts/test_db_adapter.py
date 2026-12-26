@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -20,21 +21,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core.config import settings
 from app.db.adapter import (
     DatabaseConfigError,
+    DatabaseUnavailableError,
     UniqueConstraintError,
+    _get_pg_pool,
+    _is_transient_pg_error,
     adapt_placeholders,
     array_param,
     array_value,
     bool_param,
+    close_db_pool,
     col_capabilities,
     col_facilities,
     col_geojson,
     ensure_sslmode,
     get_dialect,
+    get_pool_stats,
+    init_db_pool,
     json_value,
     like_op,
     normalize_row,
     redact_database_url,
     validate_database_config,
+    validate_pool_config,
 )
 from app.db.database import get_db, init_db
 from app.services.satellite import correlation
@@ -374,20 +382,260 @@ def test_security_hardening_and_audit_fk() -> None:
     print("OK 6b. Migration 003 search_path hardening & audit_logs ON DELETE RESTRICT verified (SQL + temp SQLite)")
 
 
+def test_pool_sqlite_noop_and_503_handler() -> None:
+    import psycopg
+    from psycopg_pool import PoolClosed, PoolTimeout
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    # A. SQLSTATE-first transient error classification
+    class _SqlStateErr(Exception):
+        def __init__(self, sqlstate, msg=""):
+            super().__init__(msg)
+            self.sqlstate = sqlstate
+
+    for code in ("08000", "08001", "08006", "53300", "57P01", "57P02", "57P03"):
+        assert _is_transient_pg_error(_SqlStateErr(code, "boom")) is True, code
+    # Non-transient SQLSTATE must NOT be misclassified even if message mentions "connection"
+    for code in ("23505", "42P01", "22P02"):
+        assert _is_transient_pg_error(_SqlStateErr(code, "connection word inside msg")) is False, code
+    assert _is_transient_pg_error(PoolTimeout("pool exhausted")) is True
+    assert _is_transient_pg_error(PoolClosed("pool closed")) is True
+    assert _is_transient_pg_error(psycopg.errors.ConnectionTimeout("timeout")) is True
+    assert _is_transient_pg_error(psycopg.InterfaceError("connection is closed")) is True
+    assert _is_transient_pg_error(psycopg.OperationalError("too many clients already")) is True
+    assert _is_transient_pg_error(psycopg.OperationalError("unrelated syntax error")) is False
+
+    # B. Pool config validation (reject invalid values, never silently clamp)
+    orig_pool = (
+        settings.DB_POOL_MIN_SIZE,
+        settings.DB_POOL_MAX_SIZE,
+        settings.DB_POOL_TIMEOUT_SECONDS,
+        settings.DB_CONNECT_TIMEOUT_SECONDS,
+        settings.DB_POOL_MAX_IDLE_SECONDS,
+        settings.DB_POOL_MAX_LIFETIME_SECONDS,
+    )
+    try:
+        for bad_kwargs in [
+            {"DB_POOL_MIN_SIZE": 5, "DB_POOL_MAX_SIZE": 2},
+            {"DB_POOL_MIN_SIZE": -1},
+            {"DB_POOL_MAX_SIZE": 0},
+            {"DB_POOL_TIMEOUT_SECONDS": 0},
+            {"DB_CONNECT_TIMEOUT_SECONDS": 0},
+            {"DB_POOL_MAX_IDLE_SECONDS": 0},
+            {"DB_POOL_MAX_LIFETIME_SECONDS": 0},
+            {"DB_POOL_MAX_IDLE_SECONDS": 500, "DB_POOL_MAX_LIFETIME_SECONDS": 100},
+        ]:
+            (
+                settings.DB_POOL_MIN_SIZE,
+                settings.DB_POOL_MAX_SIZE,
+                settings.DB_POOL_TIMEOUT_SECONDS,
+                settings.DB_CONNECT_TIMEOUT_SECONDS,
+                settings.DB_POOL_MAX_IDLE_SECONDS,
+                settings.DB_POOL_MAX_LIFETIME_SECONDS,
+            ) = orig_pool
+            for k, v in bad_kwargs.items():
+                setattr(settings, k, v)
+            try:
+                validate_pool_config()
+                raise AssertionError(f"Expected DatabaseConfigError for {bad_kwargs}")
+            except DatabaseConfigError:
+                pass
+    finally:
+        (
+            settings.DB_POOL_MIN_SIZE,
+            settings.DB_POOL_MAX_SIZE,
+            settings.DB_POOL_TIMEOUT_SECONDS,
+            settings.DB_CONNECT_TIMEOUT_SECONDS,
+            settings.DB_POOL_MAX_IDLE_SECONDS,
+            settings.DB_POOL_MAX_LIFETIME_SECONDS,
+        ) = orig_pool
+    assert settings.DB_POOL_CHECK_ON_CHECKOUT is True
+
+    # C. Warm-up failure clears global pool + concurrent init/get/close returns valid pool objects (mocked)
+    class _FakePool:
+        @staticmethod
+        def check_connection(conn):
+            return None
+
+        def __init__(self, fail_wait=False, **kwargs):
+            self.closed = False
+            self._fail_wait = fail_wait
+        def wait(self, timeout=None):
+            if self._fail_wait:
+                raise PoolTimeout("warm-up timeout")
+        def close(self, timeout=None):
+            self.closed = True
+        def get_stats(self):
+            return {"pool_size": 1, "pool_available": 1, "requests_waiting": 0}
+        def connection(self, timeout=None):
+            if self.closed:
+                raise PoolClosed("closed")
+            class _CM:
+                def __enter__(self_inner):
+                    return object()
+                def __exit__(self_inner, *args):
+                    return False
+            return _CM()
+
+    orig_mode = settings.DATABASE_MODE
+    orig_url = settings.DATABASE_URL
+    try:
+        settings.DATABASE_MODE = "supabase"
+        settings.DATABASE_URL = "postgresql://u:p@localhost:5432/db"
+        class _FailWaitPool(_FakePool):
+            def __init__(self, **kw):
+                super().__init__(fail_wait=True, **kw)
+
+        with patch("psycopg_pool.ConnectionPool", _FailWaitPool):
+            try:
+                init_db_pool(wait=True)
+                raise AssertionError("Expected DatabaseUnavailableError on warm-up timeout")
+            except DatabaseUnavailableError:
+                pass
+            assert get_pool_stats()["enabled"] is False
+
+        # Concurrent init / get / close must never raise AttributeError or return None
+        with patch("psycopg_pool.ConnectionPool", _FakePool):
+            def _race(i: int) -> bool:
+                if i % 4 == 0:
+                    close_db_pool()
+                    return True
+                p = _get_pg_pool()
+                return p is not None and hasattr(p, "connection")
+
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                assert all(ex.map(_race, range(24)))
+            close_db_pool()
+            assert get_pool_stats()["enabled"] is False
+    finally:
+        close_db_pool()
+        settings.DATABASE_MODE = orig_mode
+        settings.DATABASE_URL = orig_url
+
+    # D. PoolClosed & SQLite no-op & HTTP 503 redaction check
+    with tempfile.TemporaryDirectory() as td:
+        orig_mode = settings.DATABASE_MODE
+        orig_path = settings.SQLITE_DB_PATH
+        try:
+            settings.DATABASE_MODE = "local_sqlite"
+            settings.SQLITE_DB_PATH = Path(td) / "pool_503.db"
+            assert init_db_pool(mode="local_sqlite") is False
+            assert get_pool_stats()["enabled"] is False
+            close_db_pool()
+
+            with patch(
+                "app.api.routers.auth.get_db",
+                side_effect=DatabaseUnavailableError("postgresql://secret:pw@internal-host:5432/db timeout"),
+            ):
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    resp = client.post("/api/v1/auth/login", json={"email": "a@b.com", "password": "testpassword123"})
+                    assert resp.status_code == 503, resp.status_code
+                    assert resp.headers.get("retry-after") == "2"
+                    body = resp.text
+                    assert "secret" not in body and "internal-host" not in body and "postgresql://" not in body
+        finally:
+            settings.DATABASE_MODE = orig_mode
+            settings.SQLITE_DB_PATH = orig_path
+    print("OK 6c. SQLSTATE/InterfaceError/PoolTimeout/PoolClosed, config validation, race safety & HTTP 503 verified")
+
+
 def test_optional_live_postgres() -> None:
     pg_url = os.getenv("TEST_POSTGRES_URL", "").strip()
     if not pg_url:
         print("SKIP 7. Live PostgreSQL integration test skipped (TEST_POSTGRES_URL not configured)")
         return
 
-    import psycopg
-    from psycopg.rows import dict_row
+    import uuid
+    orig_mode = settings.DATABASE_MODE
+    orig_url = settings.DATABASE_URL
+    orig_pool = (
+        settings.DB_POOL_MIN_SIZE,
+        settings.DB_POOL_MAX_SIZE,
+        settings.DB_POOL_TIMEOUT_SECONDS,
+    )
+    try:
+        settings.DATABASE_MODE = "supabase"
+        settings.DATABASE_URL = ensure_sslmode(pg_url)
 
-    with psycopg.connect(ensure_sslmode(pg_url), row_factory=dict_row, connect_timeout=10) as conn:
-        ver = conn.execute("SELECT version() AS v").fetchone()["v"]
-        ext = conn.execute("SELECT extname FROM pg_extension WHERE extname = 'postgis'").fetchone()
-        assert ext is not None, "PostGIS extension not enabled on TEST_POSTGRES_URL"
-        print(f"OK 7. Live PostgreSQL + PostGIS verified ({ver.split(',')[0]})")
+        # 7a. Pool exhaustion with max_size=1 -> DatabaseUnavailableError (PoolTimeout)
+        settings.DB_POOL_MIN_SIZE = 1
+        settings.DB_POOL_MAX_SIZE = 1
+        settings.DB_POOL_TIMEOUT_SECONDS = 1.0
+        assert init_db_pool(mode="supabase", database_url=settings.DATABASE_URL, wait=True) is True
+        with get_db() as held:
+            assert held.is_pooled
+            try:
+                with get_db() as second:
+                    second.execute("SELECT 1")
+                raise AssertionError("Expected DatabaseUnavailableError when max_size=1 pool is exhausted")
+            except DatabaseUnavailableError as exc:
+                assert "pool acquisition failed" in str(exc).lower() or "timeout" in str(exc).lower()
+        close_db_pool()
+
+        # 7b. Main bounded pool (min=1, max=8)
+        (
+            settings.DB_POOL_MIN_SIZE,
+            settings.DB_POOL_MAX_SIZE,
+            settings.DB_POOL_TIMEOUT_SECONDS,
+        ) = orig_pool
+        assert init_db_pool(mode="supabase", database_url=settings.DATABASE_URL, wait=True) is True
+        assert get_pool_stats()["enabled"] is True
+
+        # Checkout / check-in reuse + PostGIS extension check
+        with get_db() as conn:
+            assert conn.is_postgres and conn.is_pooled
+            conn.close()  # Safe no-op for pooled connections
+            ver = conn.execute("SELECT version() AS v").fetchone()["v"]
+            ext = conn.execute("SELECT extname FROM pg_extension WHERE extname = 'postgis'").fetchone()
+            assert ext is not None, "PostGIS extension not enabled on TEST_POSTGRES_URL"
+
+        # Transaction rollback leaves NO inserted record
+        tmp_pid = str(uuid.uuid4())
+        try:
+            with get_db() as conn:
+                conn.execute(
+                    "INSERT INTO public.profiles (id, email, full_name, role, is_active, is_demo) "
+                    "VALUES (?, ?, 'Rollback Test', 'citizen', TRUE, TRUE)",
+                    (tmp_pid, f"rb-{tmp_pid[:8]}@example.invalid"),
+                )
+                raise RuntimeError("forced rollback")
+        except RuntimeError:
+            pass
+        with get_db() as conn:
+            cnt = conn.execute("SELECT COUNT(*) AS cnt FROM public.profiles WHERE id = ?", (tmp_pid,)).fetchone()["cnt"]
+            assert cnt == 0, f"Rollback failed: found {cnt} row(s)"
+
+        # Concurrent checkouts across bounded pool (12 threads, max_size=8)
+        def _worker(i: int) -> int:
+            with get_db() as c:
+                return c.execute("SELECT ? AS n", (i,)).fetchone()["n"]
+
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            results = list(ex.map(_worker, range(12)))
+        assert results == list(range(12)), results
+        stats_after_conc = get_pool_stats()
+        st = stats_after_conc["stats"]
+        assert st["pool_available"] == st["pool_size"], st
+        assert st["requests_waiting"] == 0, st
+
+        close_db_pool()
+        assert get_pool_stats()["enabled"] is False
+        print(
+            f"OK 7. Live PostgreSQL + PostGIS + Pool verified ({ver.split(',')[0]}; "
+            f"exhaustion 503 OK; rollback 0 rows OK; 12 concurrent checkouts OK; "
+            f"returned={st['pool_available']}/{st['pool_size']} waiting={st['requests_waiting']})"
+        )
+    finally:
+        close_db_pool()
+        settings.DATABASE_MODE = orig_mode
+        settings.DATABASE_URL = orig_url
+        (
+            settings.DB_POOL_MIN_SIZE,
+            settings.DB_POOL_MAX_SIZE,
+            settings.DB_POOL_TIMEOUT_SECONDS,
+        ) = orig_pool
 
 
 def main() -> None:
@@ -398,6 +646,7 @@ def main() -> None:
     test_postgis_sql_builder()
     test_migration_readonly_and_dry_run()
     test_security_hardening_and_audit_fk()
+    test_pool_sqlite_noop_and_503_handler()
     test_optional_live_postgres()
     print("ALL DB ADAPTER TESTS PASSED (LIVE PG CHECK HONESTLY REPORTED ABOVE)!")
 

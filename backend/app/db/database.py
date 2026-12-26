@@ -9,9 +9,13 @@ from __future__ import annotations
 
 from app.db.adapter import (
     DatabaseConfigError,
+    DatabaseUnavailableError,
     DbConnection,
     UniqueConstraintError,
+    close_db_pool,
     get_db,
+    get_pool_stats,
+    init_db_pool,
     is_postgres_mode,
 )
 
@@ -311,4 +315,15 @@ def init_db() -> None:
         )
 
 
-__all__ = ["get_db", "init_db", "DbConnection", "DatabaseConfigError", "UniqueConstraintError", "is_postgres_mode"]
+__all__ = [
+    "get_db",
+    "init_db",
+    "init_db_pool",
+    "close_db_pool",
+    "get_pool_stats",
+    "DbConnection",
+    "DatabaseConfigError",
+    "DatabaseUnavailableError",
+    "UniqueConstraintError",
+    "is_postgres_mode",
+]

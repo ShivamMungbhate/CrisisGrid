@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 
 from app.api.routers import analytics, auth, incidents, satellite, shelters, system, teams
 from app.core.config import settings
-from app.db.database import init_db
+from app.db.adapter import DatabaseUnavailableError
+from app.db.database import close_db_pool, init_db, init_db_pool
 from app.db.seed import bootstrap_admin_from_env, seed_demo_data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -20,13 +21,17 @@ logger = logging.getLogger("crisisgrid")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing CrisisGrid database (mode=%s, demo_mode=%s)...", settings.DATABASE_MODE, settings.DEMO_MODE)
-    init_db()
-    bootstrap_admin_from_env()
-    if settings.DEMO_MODE:
-        res = seed_demo_data(force_reset=False)
-        logger.info("Demo seed check: %s", res)
-    yield
-    logger.info("CrisisGrid API shutting down.")
+    try:
+        init_db_pool()
+        init_db()
+        bootstrap_admin_from_env()
+        if settings.DEMO_MODE:
+            res = seed_demo_data(force_reset=False)
+            logger.info("Demo seed check: %s", res)
+        yield
+    finally:
+        close_db_pool()
+        logger.info("CrisisGrid API shutting down.")
 
 
 app = FastAPI(
@@ -46,6 +51,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(DatabaseUnavailableError)
+async def database_unavailable_handler(request: Request, exc: DatabaseUnavailableError):
+    # Backend log keeps redacted diagnostic details; client receives generic 503 only.
+    logger.warning("Database temporarily unavailable on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": "2"},
+        content={"detail": "Database is temporarily unavailable. Please retry in a moment."},
+    )
 
 
 @app.exception_handler(Exception)

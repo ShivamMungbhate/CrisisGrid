@@ -14,8 +14,9 @@ pandas>=2.2.0
 pillow>=10.4.0
 opencv-python-headless>=4.10.0
 
-# PostgreSQL / Supabase driver (v3)
+# PostgreSQL / Supabase driver (v3) + bounded connection pooling
 psycopg[binary]>=3.2.0
+psycopg-pool>=3.2.0
 
 # Optional — enable when using transformer similarity or GIS raster/vector tooling:
 # supabase>=2.7.0
