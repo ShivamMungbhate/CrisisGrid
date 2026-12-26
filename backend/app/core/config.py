@@ -55,8 +55,14 @@ class Settings:
         os.getenv("ENABLE_TRANSFORMER_SIMILARITY", "false").lower() in ("1", "true", "yes")
     )
 
-    # Satellite adapters
+    # Satellite adapters (NASA FIRMS credentials MUST stay server-side only)
     NASA_FIRMS_MAP_KEY: str = os.getenv("NASA_FIRMS_MAP_KEY", "").strip()
+    NASA_FIRMS_SOURCE: str = os.getenv("NASA_FIRMS_SOURCE", "VIIRS_SNPP_NRT").strip()
+    NASA_FIRMS_BBOX: str = os.getenv("NASA_FIRMS_BBOX", "89.7,24.1,96.0,28.0").strip()
+    NASA_FIRMS_DAY_RANGE: int = max(1, min(5, int(os.getenv("NASA_FIRMS_DAY_RANGE", "2"))))
+    SATELLITE_STALE_HOURS: float = float(os.getenv("SATELLITE_STALE_HOURS", "24"))
+    HOTSPOT_CORRELATION_RADIUS_KM: float = float(os.getenv("HOTSPOT_CORRELATION_RADIUS_KM", "5.0"))
+    HOTSPOT_CORRELATION_MAX_HOURS: float = float(os.getenv("HOTSPOT_CORRELATION_MAX_HOURS", "72"))
     CDSE_USERNAME: str = os.getenv("CDSE_USERNAME", "").strip()
     CDSE_PASSWORD: str = os.getenv("CDSE_PASSWORD", "").strip()
     BHUVAN_WMS_URL: str = os.getenv(

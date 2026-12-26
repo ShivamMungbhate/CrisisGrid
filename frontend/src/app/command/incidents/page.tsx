@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   MapPin,
+  Satellite,
   Sparkles,
   Truck,
   Users,
@@ -24,7 +25,7 @@ import {
   StatusBadge,
 } from "@/components/ui/Badges";
 import { apiFetch } from "@/lib/api";
-import type { Incident, PriorityLevel, RescueTeam } from "@/lib/types";
+import type { Incident, IncidentHotspotCorrelation, PriorityLevel, RescueTeam } from "@/lib/types";
 import {
   DISASTER_CATEGORIES,
   LIFECYCLE_STATUSES,
@@ -55,6 +56,7 @@ function IncidentsContent() {
   const [assignTeamId, setAssignTeamId] = useState("");
   const [dispatchNotes, setDispatchNotes] = useState("");
   const [busy, setBusy] = useState(false);
+  const [nearbyHotspots, setNearbyHotspots] = useState<IncidentHotspotCorrelation | null>(null);
 
   const openIncident = useCallback(
     (inc: Incident, availableTeams?: RescueTeam[]) => {
@@ -66,6 +68,10 @@ function IncidentsContent() {
       const avail = list.find((t) => t.availability === "available");
       setAssignTeamId(avail?.id || list[0]?.id || "");
       setDispatchNotes("");
+      setNearbyHotspots(null);
+      apiFetch<IncidentHotspotCorrelation>(`/satellite/correlations/incident/${inc.id}`)
+        .then(setNearbyHotspots)
+        .catch(() => setNearbyHotspots(null));
     },
     [teams]
   );
@@ -539,6 +545,49 @@ function IncidentsContent() {
                         </div>
                         <div className="h-1.5 w-full rounded bg-ops-surface overflow-hidden">
                           <div className="h-full bg-blue-500" style={{ width: `${(f.points / f.max_points) * 100}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Advisory Nearby Satellite Hotspots (never confirms incident) */}
+              {nearbyHotspots && nearbyHotspots.matches.length > 0 && (
+                <section className="rounded-lg border border-ops-borderStrong bg-ops-surface/50 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-white">
+                      <Satellite className="h-4 w-4 text-blue-400" /> Nearby Satellite Hotspots ({nearbyHotspots.radius_km} km)
+                    </div>
+                    <span className="font-mono text-[10px] text-ops-dim">
+                      Live: {nearbyHotspots.live_match_count} &bull; Demo: {nearbyHotspots.demo_match_count}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-amber-200/90">{nearbyHotspots.disclaimer}</p>
+                  <div className="space-y-1.5">
+                    {nearbyHotspots.matches.map((m) => (
+                      <div key={m.hotspot_id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-ops-border bg-ops-panel px-2.5 py-2 text-[11px]">
+                        <div className="min-w-0">
+                          <div className="font-medium text-ops-text">{m.label}</div>
+                          <div className="text-[10px] text-ops-dim">
+                            {m.source_provider} &bull; {m.distance_km} km away
+                            {m.time_diff_hours !== null ? ` • Δt ${m.time_diff_hours}h` : ""}
+                            {m.confidence !== null ? ` • Conf ${Math.round(m.confidence * 100)}%` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {m.is_demo ? (
+                            <DemoTag label="DEMO" />
+                          ) : (
+                            <span className="rounded border border-red-500/40 bg-red-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-red-300">
+                              LIVE
+                            </span>
+                          )}
+                          {m.is_stale && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9px] text-amber-300">
+                              STALE
+                            </span>
+                          )}
                         </div>
                       </div>
                     ))}

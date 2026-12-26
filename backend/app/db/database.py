@@ -253,7 +253,8 @@ CREATE TABLE IF NOT EXISTS disaster_hotspots (
   verification_status TEXT NOT NULL CHECK (verification_status IN ('auto_detected', 'human_verified', 'demo_simulated')) DEFAULT 'auto_detected',
   label TEXT NOT NULL,
   metadata_json TEXT NOT NULL DEFAULT '{}',
-  is_demo INTEGER NOT NULL DEFAULT 0
+  is_demo INTEGER NOT NULL DEFAULT 0,
+  external_key TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -294,3 +295,20 @@ def get_db() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA_SQL)
+        # Safe additive migration for existing SQLite databases (preserves all demo/live rows)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(disaster_hotspots)").fetchall()}
+        if "external_key" not in cols:
+            conn.execute("ALTER TABLE disaster_hotspots ADD COLUMN external_key TEXT")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_hotspots_external_key
+            ON disaster_hotspots(external_key)
+            WHERE external_key IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_hotspots_is_demo_detected
+            ON disaster_hotspots(is_demo, detected_at DESC)
+            """
+        )

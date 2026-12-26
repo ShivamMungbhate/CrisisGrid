@@ -216,6 +216,8 @@ export interface SatelliteObservation {
   region_name: string;
   acquisition_date: string;
   last_updated: string;
+  age_hours?: number | null;
+  is_stale?: boolean;
   verification_status: "auto_detected" | "human_verified" | "demo_simulated";
   confidence_label: string;
   geojson: GeoJSON.FeatureCollection;
@@ -232,10 +234,93 @@ export interface DisasterHotspot {
   severity: PriorityLevel;
   confidence: number | null;
   detected_at: string;
+  age_hours?: number | null;
+  is_stale?: boolean;
   source_provider: string;
   verification_status: "auto_detected" | "human_verified" | "demo_simulated";
   label: string;
+  metadata?: Record<string, unknown>;
   is_demo: boolean;
+}
+
+export interface FirmsHealth {
+  configured: boolean;
+  source: string;
+  default_bbox: string;
+  stale_threshold_hours: number;
+  live_hotspot_count: number;
+  demo_hotspot_count: number;
+  last_live_sync: string | null;
+  last_live_acquisition: string | null;
+  last_sync_age_hours: number | null;
+  latest_acquisition_age_hours?: number | null;
+  is_stale: boolean;
+}
+
+export interface FirmsSyncResponse {
+  synced: boolean;
+  status: string;
+  reason?: string;
+  provider?: string;
+  fetched_at?: string;
+  fetched_count: number;
+  inserted_count: number;
+  duplicate_skipped_count: number;
+  skipped_invalid_rows?: number;
+  observation_id?: string | null;
+  latest_detected_at?: string | null;
+  latest_age_hours?: number | null;
+  is_stale?: boolean;
+}
+
+export interface HotspotMatch {
+  hotspot_id: string;
+  label: string;
+  hazard_type: string;
+  severity: PriorityLevel;
+  confidence: number | null;
+  source_provider: string;
+  verification_status: "auto_detected" | "human_verified" | "demo_simulated";
+  is_demo: boolean;
+  lat: number;
+  lng: number;
+  detected_at: string;
+  age_hours: number | null;
+  is_stale: boolean;
+  distance_km: number;
+  time_diff_hours: number | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface IncidentHotspotCorrelation {
+  incident_id: string;
+  tracking_code: string;
+  title?: string;
+  incident_status?: string;
+  incident_priority?: PriorityLevel | null;
+  incident_category?: string;
+  incident_lat?: number;
+  incident_lng?: number;
+  has_coordinates: boolean;
+  radius_km: number;
+  max_hours: number;
+  matches: HotspotMatch[];
+  live_match_count: number;
+  demo_match_count: number;
+  disclaimer: string;
+}
+
+export interface CorrelationsSummaryResponse {
+  radius_km: number;
+  max_hours: number;
+  include_demo: boolean;
+  active_incidents_checked: number;
+  hotspots_checked: number;
+  correlated_incident_count: number;
+  live_match_count: number;
+  demo_match_count: number;
+  correlations: IncidentHotspotCorrelation[];
+  disclaimer: string;
 }
 
 export interface Facility {

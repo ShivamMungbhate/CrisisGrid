@@ -3,7 +3,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import { Crosshair, Layers } from "lucide-react";
-import type { DisasterHotspot, Facility, Incident, RescueTeam, SatelliteObservation, Shelter } from "@/lib/types";
+import type {
+  DisasterHotspot,
+  Facility,
+  Incident,
+  IncidentHotspotCorrelation,
+  RescueTeam,
+  SatelliteObservation,
+  Shelter,
+} from "@/lib/types";
 import { humanize, priorityColorHex } from "@/lib/utils";
 
 export interface CrisisMapProps {
@@ -13,6 +21,7 @@ export interface CrisisMapProps {
   observations?: SatelliteObservation[];
   hotspots?: DisasterHotspot[];
   facilities?: Facility[];
+  correlations?: IncidentHotspotCorrelation[];
   heightClass?: string;
   onSelectIncident?: (incident: Incident) => void;
   center?: [number, number];
@@ -28,6 +37,7 @@ export default function CrisisMap({
   observations = [],
   hotspots = [],
   facilities = [],
+  correlations = [],
   heightClass = "h-[440px]",
   onSelectIncident,
   center = [26.165, 91.63],
@@ -43,6 +53,7 @@ export default function CrisisMap({
   const [visible, setVisible] = useState({
     flood_extent: true,
     hotspots: true,
+    correlations: true,
     incidents: true,
     teams: true,
     shelters: true,
@@ -62,6 +73,7 @@ export default function CrisisMap({
 
     layerGroupsRef.current = {
       flood_extent: L.layerGroup().addTo(map),
+      correlations: L.layerGroup().addTo(map),
       hotspots: L.layerGroup().addTo(map),
       incidents: L.layerGroup().addTo(map),
       teams: L.layerGroup().addTo(map),
@@ -141,13 +153,16 @@ export default function CrisisMap({
           },
           onEachFeature: (feature, layer) => {
             const props = (feature.properties || {}) as Record<string, unknown>;
+            const staleNote = obs.is_stale
+              ? ` &bull; <strong style="color:#fbbf24">STALE (${obs.age_hours ?? "?"}h old)</strong>`
+              : "";
             layer.bindPopup(
               `<div style="font-size:12px;line-height:1.45">
                 <div style="font-weight:600;color:#60a5fa">${props.name || obs.region_name}</div>
                 <div style="color:#94a3b8;margin-top:3px">Provider: ${obs.provider}</div>
                 <div style="color:#94a3b8">Product: ${obs.mission_or_product}</div>
                 <div style="color:#94a3b8">Status: <strong style="color:#fbbf24">${humanize(obs.verification_status)}</strong></div>
-                <div style="color:#94a3b8">Acquired: ${new Date(obs.acquisition_date).toLocaleString("en-IN")}</div>
+                <div style="color:#94a3b8">Acquired: ${new Date(obs.acquisition_date).toLocaleString("en-IN")}${staleNote}</div>
                 ${obs.is_demo ? `<div style="margin-top:4px;color:#fbbf24;font-size:10px;font-weight:600">SIMULATED DEMO POLYGON — NOT LIVE IMAGERY</div>` : ""}
               </div>`
             );
@@ -156,32 +171,73 @@ export default function CrisisMap({
       });
   }, [observations]);
 
-  // Render Hotspots (fire / flood)
+  // Render Hotspots (distinct styling for LIVE vs DEMO SIMULATED + stale disclosure)
   useEffect(() => {
     const grp = layerGroupsRef.current.hotspots;
     if (!grp) return;
     grp.clearLayers();
     hotspots.forEach((h) => {
       const isFire = h.hazard_type === "fire";
+      const isDemo = Boolean(h.is_demo);
+      const staleTag = h.is_stale ? ` &bull; <strong style="color:#fbbf24">STALE (${h.age_hours ?? "?"}h old)</strong>` : "";
+      const modeTag = isDemo
+        ? `<div style="margin-top:4px;display:inline-block;padding:1px 5px;border-radius:3px;border:1px solid #f59e0b;color:#fbbf24;font-size:10px;font-weight:600">SIMULATED DEMO DATA</div>`
+        : `<div style="margin-top:4px;display:inline-block;padding:1px 5px;border-radius:3px;border:1px solid #ef4444;color:#fca5a5;font-size:10px;font-weight:600">LIVE AUTO-DETECTED (UNVERIFIED)</div>`;
+      const confPct = h.confidence !== null && h.confidence !== undefined ? `${Math.round(h.confidence * 100)}%` : "n/a";
       L.circleMarker([h.lat, h.lng], {
-        radius: isFire ? 9 : 7,
-        color: isFire ? "#f97316" : "#60a5fa",
-        weight: 2,
+        radius: isFire ? (isDemo ? 8 : 10) : 7,
+        color: isFire ? (isDemo ? "#f59e0b" : "#ef4444") : "#60a5fa",
+        weight: isDemo ? 2 : 2.5,
+        dashArray: isDemo ? "4,3" : undefined,
         fillColor: isFire ? "#ef4444" : "#2563eb",
-        fillOpacity: 0.45,
+        fillOpacity: isDemo ? 0.3 : 0.55,
       })
         .bindPopup(
-          `<div style="font-size:12px;line-height:1.45">
+          `<div style="font-size:12px;line-height:1.45;min-width:210px">
             <div style="font-weight:600;color:${isFire ? "#fb923c" : "#60a5fa"}">${h.label}</div>
-            <div style="color:#94a3b8;margin-top:2px">Hazard: ${humanize(h.hazard_type)} &bull; Severity: ${h.severity.toUpperCase()}</div>
+            <div style="color:#94a3b8;margin-top:2px">Hazard: ${humanize(h.hazard_type)} &bull; Severity: ${h.severity.toUpperCase()} &bull; Conf: ${confPct}</div>
             <div style="color:#94a3b8">Source: ${h.source_provider}</div>
-            <div style="color:#94a3b8">Detected: ${new Date(h.detected_at).toLocaleString("en-IN")}</div>
-            <div style="color:#fbbf24;font-size:10px;margin-top:3px">Status: ${humanize(h.verification_status)}</div>
+            <div style="color:#94a3b8">Detected: ${new Date(h.detected_at).toLocaleString("en-IN")}${staleTag}</div>
+            ${modeTag}
+            <div style="color:#64748b;font-size:10px;margin-top:4px">Hotspots do not confirm citizen incidents. Human review required.</div>
           </div>`
         )
         .addTo(grp);
     });
   }, [hotspots]);
+
+  // Render Advisory Spatial Proximity Links (Incident <-> Nearby Hotspot)
+  useEffect(() => {
+    const grp = layerGroupsRef.current.correlations;
+    if (!grp) return;
+    grp.clearLayers();
+    correlations.forEach((corr) => {
+      if (!corr.has_coordinates || corr.incident_lat === undefined || corr.incident_lng === undefined) return;
+      corr.matches.forEach((m) => {
+        L.polyline(
+          [
+            [corr.incident_lat as number, corr.incident_lng as number],
+            [m.lat, m.lng],
+          ],
+          {
+            color: m.is_demo ? "#f59e0b" : "#ef4444",
+            weight: 1.5,
+            dashArray: "5,5",
+            opacity: 0.75,
+          }
+        )
+          .bindPopup(
+            `<div style="font-size:11.5px;line-height:1.4">
+              <div style="font-weight:600;color:#f8fafc">Proximity Link: ${corr.tracking_code}</div>
+              <div style="color:#94a3b8">Distance: <strong style="color:#e2e8f0">${m.distance_km} km</strong>${m.time_diff_hours !== null ? ` &bull; Δt: ${m.time_diff_hours}h` : ""}</div>
+              <div style="color:${m.is_demo ? "#fbbf24" : "#fca5a5"};font-size:10px;margin-top:2px">${m.is_demo ? "SIMULATED DEMO HOTSPOT" : "LIVE NASA FIRMS HOTSPOT"}</div>
+              <div style="color:#64748b;font-size:10px;margin-top:3px">Proximity only — does NOT confirm incident.</div>
+            </div>`
+          )
+          .addTo(grp);
+      });
+    });
+  }, [correlations]);
 
   // Render Citizen Incidents
   useEffect(() => {
@@ -353,6 +409,7 @@ export default function CrisisMap({
               { key: "incidents", label: "Citizen Incidents", color: "bg-red-500" },
               { key: "flood_extent", label: "Flood Extent (SAR)", color: "bg-blue-400" },
               { key: "hotspots", label: "Hazard Hotspots", color: "bg-orange-400" },
+              { key: "correlations", label: "Proximity Links", color: "bg-amber-400" },
               { key: "teams", label: "Rescue Teams (T)", color: "bg-blue-600" },
               { key: "shelters", label: "Relief Shelters (S)", color: "bg-emerald-500" },
               { key: "facilities", label: "Hospitals / Helipads", color: "bg-slate-300" },
@@ -380,7 +437,12 @@ export default function CrisisMap({
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" />High</span>
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" />Medium</span>
         <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />Resolved</span>
-        <span className="text-amber-300 font-mono">DEMO SATELLITE OVERLAY</span>
+        {hotspots.some((h) => !h.is_demo) && (
+          <span className="text-red-300 font-mono font-semibold">● LIVE FIRMS</span>
+        )}
+        {hotspots.some((h) => h.is_demo) && (
+          <span className="text-amber-300 font-mono">◌ DEMO OVERLAY</span>
+        )}
       </div>
     </div>
   );
