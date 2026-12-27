@@ -10,8 +10,16 @@ from typing import Dict, List
 
 LOW_CONFIDENCE_THRESHOLD = 0.45
 
+HIGH_FLOOR_CATEGORIES = frozenset({
+    "fire",
+    "trapped_person",
+    "medical_emergency",
+    "earthquake",
+    "landslide",
+})
+
 LIFE_THREAT_KEYWORDS = {
-    "drowning", "swept", "collapse", "buried", "unconscious", "bleeding", "blast",
+    "drowning", "swept", "collapse", "collapsed", "buried", "unconscious", "bleeding", "blast",
     "cylinder", "electrocution", "live wire", "snakebite", "cardiac", "labor", "oxygen",
     "rapidly rising", "rooftop", "chest deep", "fire spreading", "toxic smoke",
 }
@@ -190,6 +198,20 @@ def score_priority(
         level = "medium"
     else:
         level = "low"
+
+    floor_reasons: List[str] = []
+    if reported_category in HIGH_FLOOR_CATEGORIES:
+        floor_reasons.append(f"reported category '{reported_category}'")
+    if is_non_english:
+        floor_reasons.append("non-English report text")
+    if floor_reasons and level in ("low", "medium"):
+        level = "high"
+        factors.append({
+            "factor": "Minimum priority safety floor",
+            "points": 0,
+            "max_points": 0,
+            "detail": f"Raised to HIGH minimum due to {', '.join(floor_reasons)}",
+        })
 
     return {
         "recommended_priority": level,

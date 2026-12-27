@@ -120,6 +120,64 @@ def main() -> None:
         )
         assert low_conf["needs_urgent_human_review"] is True
         assert any("low_model_confidence" in x for x in low_conf["review_reasons"])
+
+        # House fire -> minimum priority high
+        house_fire = score_priority(
+            title="House fire",
+            description="Smoke seen coming from residential house.",
+            reported_category="fire",
+            predicted_category="other",
+            category_confidence=0.60,
+            people_affected=1,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            has_coordinates=False,
+            has_image=False,
+        )
+        assert house_fire["recommended_priority"] in ("high", "critical"), house_fire
+
+        # Collapsed building -> "collapsed" counts like "collapse"
+        collapsed = score_priority(
+            title="Collapsed building",
+            description="A two-storey building collapsed near the bazaar.",
+            reported_category="infrastructure_damage",
+            predicted_category="infrastructure_damage",
+            category_confidence=0.80,
+            people_affected=5,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            has_coordinates=True,
+            has_image=False,
+        )
+        lt_collapsed = next(f for f in collapsed["priority_factors"] if f["factor"] == "Life-threatening indicators")
+        assert "collapsed" in lt_collapsed["detail"] and lt_collapsed["points"] >= 15, lt_collapsed
+
+        # Assamese report -> non-English flag + urgent review + minimum priority high
+        assamese = analyse_incident(
+            title="আমাৰ ঘৰত বানপানী হৈছে",
+            description="পানী বাঢ়ি আছে, জৰুৰী সহায় লাগে।",
+            reported_category="other",
+            location_address="Kamrup",
+            lat=26.15,
+            lng=91.74,
+            people_affected=1,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            submitted_at="2026-12-27T12:00:00+00:00",
+            has_image=False,
+            image_dhash=None,
+            existing_candidates=[],
+        )
+        assert assamese["is_non_english"] is True and assamese["needs_urgent_human_review"] is True, assamese
+        assert assamese["recommended_priority"] in ("high", "critical"), assamese
+        print(
+            f"OK Priority checks: house_fire={house_fire['recommended_priority']} ({house_fire['priority_score']}), "
+            f"collapsed_lt={lt_collapsed['points']}pts, "
+            f"assamese={assamese['recommended_priority']} (non_english={assamese['is_non_english']}, review={assamese['needs_urgent_human_review']})"
+        )
         print("OK AI whole-word matching + non-English & low-confidence urgent review flags verified")
 
         # 5. Admin sign-in
