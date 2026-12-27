@@ -3,6 +3,7 @@ import { Toaster } from "sonner";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
 import { AuthProvider } from "@/components/AuthContext";
+import { HelpChatbot } from "@/components/HelpChatbot";
 
 export const metadata: Metadata = {
   title: "CrisisGrid — AI Disaster Response & Geospatial Intelligence",
@@ -20,6 +21,7 @@ export default function RootLayout({
       <body className="font-sans antialiased bg-ops-bg text-ops-text min-h-screen">
         <AuthProvider>
           {children}
+          <HelpChatbot />
           <Toaster
             theme="dark"
             position="top-right"
