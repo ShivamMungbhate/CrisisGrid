@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import json
-import random
 import re
+import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,14 +24,19 @@ from app.services.ai.pipeline import analyse_incident
 router = APIRouter(prefix="/incidents", tags=["Incidents"])
 
 
+_TRACKING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
 def _generate_tracking_code(conn) -> str:
+    """Generate a long, cryptographically random, unguessable tracking code (60 bits entropy)."""
     year = datetime.now(timezone.utc).year
     for _ in range(25):
-        code = f"CG-{year}-{random.randint(2000, 9999)}"
+        token = "".join(secrets.choice(_TRACKING_ALPHABET) for _ in range(12))
+        code = f"CG-{year}-{token}"
         exists = conn.execute("SELECT 1 FROM incidents WHERE tracking_code = ?", (code,)).fetchone()
         if not exists:
             return code
-    return f"CG-{year}-{uuid.uuid4().hex[:6].upper()}"
+    return f"CG-{year}-{secrets.token_hex(8).upper()}"
 
 
 def _sanitize_filename(name: str) -> str:
@@ -335,14 +340,35 @@ async def submit_public_incident(
 
 @router.get("/track/{tracking_code}", dependencies=[Depends(rate_limit("track_incident", max_requests=40, window_seconds=60))])
 def track_public_incident(tracking_code: str):
-    """Public status lookup — returns ONLY non-sensitive operational status & timeline."""
+    """Public status lookup — returns ONLY code, status, priority, and public timeline (no free-text notes)."""
     code = tracking_code.strip().upper()
     with get_db() as conn:
-        row = conn.execute("SELECT * FROM incidents WHERE upper(tracking_code) = ?", (code,)).fetchone()
+        row = conn.execute(
+            "SELECT id, tracking_code, status, final_priority FROM incidents WHERE upper(tracking_code) = ?",
+            (code,),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"No incident found with tracking ID '{code}'.")
-        inc = _serialize_incident(conn, row, include_private=False)
-    return {"incident": inc}
+        hist_rows = conn.execute(
+            """
+            SELECT to_status, created_at
+            FROM incident_status_history
+            WHERE incident_id = ? AND is_public = ?
+            ORDER BY created_at ASC
+            """,
+            (row["id"], bool_param(True)),
+        ).fetchall()
+    return {
+        "incident": {
+            "tracking_code": row["tracking_code"],
+            "status": row["status"],
+            "final_priority": row["final_priority"],
+            "status_history": [
+                {"to_status": h["to_status"], "created_at": h["created_at"]}
+                for h in hist_rows
+            ],
+        }
+    }
 
 
 @router.get("", dependencies=[Depends(require_roles("admin", "rescue_member", "shelter_manager"))])

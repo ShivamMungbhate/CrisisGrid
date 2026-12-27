@@ -1,6 +1,6 @@
 # CrisisGrid — AI-Powered Disaster Response & Geospatial Intelligence Platform
 
-An end-to-end disaster response, geospatial intelligence, and relief coordination platform built for emergency management authorities, rescue teams, shelter coordinators, and affected citizens.
+During floods, cyclones, landslides, fires, and earthquakes, emergency reports are scattered across phone calls, social media, and field teams. This causes delayed response, duplicate or misleading reports, blind spots around the worst-hit areas, poor rescue coordination, and uneven distribution of food, water, and medical supplies. **CrisisGrid** brings citizen reporting, explainable AI triage, satellite hotspot intelligence, rescue dispatch, shelter inventory, and operational analytics into one unified command platform.
 
 > **Decision-Support Disclaimer:** CrisisGrid assists human emergency managers with structured triage, duplicate flagging, and satellite proximity awareness. It **never** autonomously dispatches rescue teams, confirms incidents from satellite detections, or deletes potential duplicate reports. All AI and satellite outputs require human verification.
 
@@ -211,14 +211,6 @@ python scripts/migrate_sqlite_to_postgres.py --database-url "$DATABASE_URL"
 | :--- | :--- |
 | `BACKEND_INTERNAL_URL` | Backend origin used by Next.js `/api/v1/:path*` rewrite proxy (no trailing slash or `/api/v1`, e.g. `https://crisisgrid-fuvc.onrender.com`) |
 | `NEXT_PUBLIC_API_URL` | Optional SSR API base (e.g. `https://crisisgrid-fuvc.onrender.com/api/v1`) |
-
----
-
-## Deployment Summary (Supabase + Render + Vercel)
-
-1. **Supabase:** Run `supabase/migrations/001_initial_schema.sql`, `002_firms_external_key.sql`, and `003_postgis_triggers_rls_fks.sql` in order. Copy the **IPv4 Session Pooler** URI from **Connect → Session Pooler**.
-2. **Render:** Web Service with **Root Directory** = `backend`, **Build** = `pip install -r requirements.txt`, **Start** = `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, **Health Check** = `/api/v1/health`. Blueprint is defined in `render.yaml`.
-3. **Vercel:** Project with **Root Directory** = `frontend` (`Next.js`). Set `BACKEND_INTERNAL_URL` and `NEXT_PUBLIC_API_URL` before building so rewrites bake correctly, then set `CORS_ORIGINS` on Render to the Vercel domain.
 
 ---
 

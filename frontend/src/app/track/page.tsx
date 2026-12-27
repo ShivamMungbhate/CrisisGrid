@@ -3,16 +3,22 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { CheckCircle2, Clock, MapPin, Search, Shield } from "lucide-react";
+import { Clock, Search, Shield } from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import type { Incident } from "@/lib/types";
 import { formatDateTime, humanize } from "@/lib/utils";
-import { DemoTag, PriorityBadge, StatusBadge } from "@/components/ui/Badges";
+import { PriorityBadge, StatusBadge } from "@/components/ui/Badges";
+
+interface PublicTrackedIncident {
+  tracking_code: string;
+  status: string;
+  final_priority: string | null;
+  status_history: { to_status: string; created_at: string }[];
+}
 
 function TrackContent() {
   const params = useSearchParams();
   const [code, setCode] = useState(params.get("code") || "");
-  const [incident, setIncident] = useState<Incident | null>(null);
+  const [incident, setIncident] = useState<PublicTrackedIncident | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -22,7 +28,7 @@ function TrackContent() {
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch<{ incident: Incident }>(`/incidents/track/${encodeURIComponent(clean)}`);
+      const res = await apiFetch<{ incident: PublicTrackedIncident }>(`/incidents/track/${encodeURIComponent(clean)}`);
       setIncident(res.incident);
     } catch (err) {
       setIncident(null);
@@ -56,7 +62,7 @@ function TrackContent() {
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold text-white">Track Emergency Report</h1>
           <p className="mt-1 text-xs sm:text-sm text-ops-muted">
-            Enter your tracking ID (e.g., <code className="text-blue-400">CG-2026-1001</code>) to check verified status updates.
+            Enter your tracking ID to check current status, priority, and public timeline updates.
           </p>
         </div>
 
@@ -70,7 +76,7 @@ function TrackContent() {
           <input
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            placeholder="CG-2026-XXXX"
+            placeholder="CG-2026-XXXXXXXXXXXX"
             className="ops-input min-h-[44px] font-mono uppercase"
           />
           <button type="submit" disabled={loading} className="ops-btn-primary min-h-[44px] shrink-0 px-5">
@@ -87,64 +93,24 @@ function TrackContent() {
 
         {incident && (
           <div className="ops-card p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ops-border pb-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ops-border pb-3.5">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-sm font-bold text-blue-400">{incident.tracking_code}</span>
-                  {incident.is_demo && <DemoTag />}
-                </div>
-                <h2 className="mt-1 text-base sm:text-lg font-semibold text-white leading-snug">{incident.title}</h2>
-                <div className="mt-1 flex items-center gap-1.5 text-xs text-ops-muted">
-                  <MapPin className="h-3.5 w-3.5 text-blue-400 shrink-0" /> {incident.location_address}
-                </div>
+                <div className="text-[10.5px] uppercase tracking-wider text-ops-dim">Tracking Code</div>
+                <div className="mt-0.5 font-mono text-base font-bold text-blue-400">{incident.tracking_code}</div>
               </div>
-              <div className="flex sm:flex-col items-center sm:items-end gap-1.5">
+              <div className="flex items-center gap-2">
                 <StatusBadge status={incident.status} />
                 <PriorityBadge priority={incident.final_priority} />
               </div>
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-3 text-xs">
-              <div className="rounded-md bg-ops-surface p-3 border border-ops-border">
-                <div className="text-[10.5px] text-ops-dim">Reported Category</div>
-                <div className="mt-0.5 font-medium text-ops-text">{humanize(incident.reported_category)}</div>
-              </div>
-              <div className="rounded-md bg-ops-surface p-3 border border-ops-border">
-                <div className="text-[10.5px] text-ops-dim">Submitted</div>
-                <div className="mt-0.5 font-mono text-ops-text tabular-nums">{formatDateTime(incident.submitted_at)}</div>
-              </div>
-              <div className="rounded-md bg-ops-surface p-3 border border-ops-border">
-                <div className="text-[10.5px] text-ops-dim">People Affected</div>
-                <div className="mt-0.5 font-mono text-ops-text tabular-nums">{incident.people_affected}</div>
-              </div>
-            </div>
-
-            {incident.assignments.length > 0 && (
-              <div className="rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-xs">
-                <div className="font-semibold text-blue-300">Assigned Response Unit</div>
-                <div className="mt-1 text-ops-text">
-                  {incident.assignments[0].team_name} ({incident.assignments[0].team_code}) — Status:{" "}
-                  <strong>{humanize(incident.assignments[0].assignment_status)}</strong>
-                </div>
-              </div>
-            )}
-
-            {incident.resolution_notes && (
-              <div className="rounded-md border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Resolution Summary
-                </div>
-                <p className="mt-1 text-ops-text">{incident.resolution_notes}</p>
-              </div>
-            )}
-
             <div>
               <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-ops-dim mb-2.5">
-                Status Timeline
+                Public Status Timeline
               </h3>
               <ol className="space-y-2.5 border-l border-ops-borderStrong pl-4">
-                {incident.status_history.map((h) => (
-                  <li key={h.id} className="relative text-xs">
+                {incident.status_history.map((h, idx) => (
+                  <li key={`${h.to_status}-${h.created_at}-${idx}`} className="relative text-xs">
                     <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-blue-500 border-2 border-ops-panel" />
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-white">{humanize(h.to_status)}</span>
@@ -152,7 +118,6 @@ function TrackContent() {
                         <Clock className="h-3 w-3" /> {formatDateTime(h.created_at)}
                       </span>
                     </div>
-                    {h.reason && <p className="mt-0.5 text-ops-muted">{h.reason}</p>}
                   </li>
                 ))}
               </ol>

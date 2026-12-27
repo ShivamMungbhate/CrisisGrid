@@ -68,6 +68,7 @@ def analyse_incident(
         food_water_required=food_water_required,
         has_coordinates=(lat is not None and lng is not None),
         potential_duplicates=dup_result["matches"],
+        review_reasons=prio_result["review_reasons"],
     )
 
     return {
@@ -77,6 +78,9 @@ def analyse_incident(
         "recommended_priority": prio_result["recommended_priority"],
         "priority_score": prio_result["priority_score"],
         "priority_factors": prio_result["priority_factors"],
+        "is_non_english": prio_result["is_non_english"],
+        "needs_urgent_human_review": prio_result["needs_urgent_human_review"],
+        "review_reasons": prio_result["review_reasons"],
         "ai_summary": summary,
         "potential_duplicates": dup_result["matches"],
         "model_name": cls_result["model_name"],

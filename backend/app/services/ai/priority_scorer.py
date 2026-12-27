@@ -5,7 +5,10 @@ the reasoning and override the recommendation with a documented justification.
 """
 from __future__ import annotations
 
+import re
 from typing import Dict, List
+
+LOW_CONFIDENCE_THRESHOLD = 0.45
 
 LIFE_THREAT_KEYWORDS = {
     "drowning", "swept", "collapse", "buried", "unconscious", "bleeding", "blast",
@@ -24,6 +27,31 @@ INFRA_KEYWORDS = {
 }
 
 
+def _compile_keyword_patterns(keywords: set[str]) -> Dict[str, re.Pattern[str]]:
+    return {
+        kw: re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE)
+        for kw in sorted(keywords)
+    }
+
+
+_LIFE_THREAT_PATTERNS = _compile_keyword_patterns(LIFE_THREAT_KEYWORDS)
+_ACCESSIBILITY_PATTERNS = _compile_keyword_patterns(ACCESSIBILITY_KEYWORDS)
+_INFRA_PATTERNS = _compile_keyword_patterns(INFRA_KEYWORDS)
+
+
+def detect_non_english(text: str) -> bool:
+    """Return True if text appears to contain non-English script or mostly non-ASCII letters."""
+    alpha_chars = [ch for ch in text if ch.isalpha()]
+    if not alpha_chars:
+        return False
+    non_ascii_alpha = sum(1 for ch in alpha_chars if ord(ch) > 127)
+    return non_ascii_alpha >= 3 or (non_ascii_alpha / len(alpha_chars)) >= 0.20
+
+
+def _match_keywords(patterns: Dict[str, re.Pattern[str]], text: str) -> List[str]:
+    return [kw for kw, pat in patterns.items() if pat.search(text)]
+
+
 def score_priority(
     title: str,
     description: str,
@@ -40,8 +68,17 @@ def score_priority(
     text = f"{title} {description}".lower()
     factors: List[Dict] = []
 
-    # 1. Life-threatening context (0–25 pts)
-    matched_lt = [kw for kw in LIFE_THREAT_KEYWORDS if kw in text]
+    is_non_english = detect_non_english(f"{title} {description}")
+    is_low_confidence = category_confidence < LOW_CONFIDENCE_THRESHOLD
+    review_reasons: List[str] = []
+    if is_non_english:
+        review_reasons.append("non_english_text_detected")
+    if is_low_confidence:
+        review_reasons.append(f"low_model_confidence ({int(category_confidence * 100)}%)")
+    needs_urgent_human_review = bool(review_reasons)
+
+    # 1. Life-threatening context (0–25 pts) — whole-word / phrase matching only
+    matched_lt = _match_keywords(_LIFE_THREAT_PATTERNS, text)
     lt_pts = 0
     if matched_lt:
         lt_pts = min(25, 11 + 4 * len(matched_lt))
@@ -94,9 +131,9 @@ def score_priority(
         "detail": f"{people_affected} person(s) reported affected",
     })
 
-    # 5. Infrastructure / access / supply impact (0–10 pts)
-    matched_infra = [kw for kw in INFRA_KEYWORDS if kw in text]
-    matched_acc = [kw for kw in ACCESSIBILITY_KEYWORDS if kw in text]
+    # 5. Infrastructure / access / supply impact (0–10 pts) — whole-word / phrase matching only
+    matched_infra = _match_keywords(_INFRA_PATTERNS, text)
+    matched_acc = _match_keywords(_ACCESSIBILITY_PATTERNS, text)
     infra_pts = 0
     detail_parts = []
     if matched_infra or predicted_category == "infrastructure_damage":
@@ -125,7 +162,7 @@ def score_priority(
     if has_image:
         conf_pts += 2
         conf_details.append("photo evidence")
-    if category_confidence >= 0.45:
+    if not is_low_confidence:
         conf_pts += 2
         conf_details.append(f"model confidence {int(category_confidence * 100)}%")
     factors.append({
@@ -134,6 +171,14 @@ def score_priority(
         "max_points": 6,
         "detail": "Includes: " + ", ".join(conf_details) if conf_details else "Limited metadata — verify carefully",
     })
+
+    if needs_urgent_human_review:
+        factors.append({
+            "factor": "Urgent human review flag",
+            "points": 0,
+            "max_points": 0,
+            "detail": "Urgent human review required: " + ", ".join(review_reasons),
+        })
 
     total_score = float(min(100, sum(f["points"] for f in factors)))
 
@@ -150,6 +195,9 @@ def score_priority(
         "recommended_priority": level,
         "priority_score": round(total_score, 1),
         "priority_factors": factors,
+        "is_non_english": is_non_english,
+        "needs_urgent_human_review": needs_urgent_human_review,
+        "review_reasons": review_reasons,
     }
 
 

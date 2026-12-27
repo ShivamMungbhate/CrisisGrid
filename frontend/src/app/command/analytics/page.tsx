@@ -30,6 +30,16 @@ interface AnalyticsReport {
     total_people_affected: number;
     trapped_flagged: number;
     medical_flagged: number;
+    avg_time_to_dispatch_minutes: number | null;
+    median_time_to_dispatch_minutes: number | null;
+    dispatch_sample_count: number;
+    avg_time_to_resolve_minutes: number | null;
+    median_time_to_resolve_minutes: number | null;
+    resolve_sample_count: number;
+  };
+  response_times?: {
+    time_to_dispatch: { avg_minutes: number | null; median_minutes: number | null; sample_count: number };
+    time_to_resolve: { avg_minutes: number | null; median_minutes: number | null; sample_count: number };
   };
   by_category: { name: string; value: number }[];
   by_priority: { name: string; key: string; value: number }[];
@@ -128,7 +138,7 @@ export default function AnalyticsPage() {
         <ErrorState message={error || "Analytics unavailable."} onRetry={loadReport} />
       ) : (
         <div className="space-y-3.5">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
             {[
               { label: "Incidents", val: data.summary.total_incidents },
               { label: "Resolved", val: data.summary.resolved_incidents },
@@ -136,10 +146,33 @@ export default function AnalyticsPage() {
               { label: "Affected", val: data.summary.total_people_affected },
               { label: "Trapped", val: data.summary.trapped_flagged },
               { label: "Medical", val: data.summary.medical_flagged },
+              {
+                label: "Avg Dispatch",
+                val:
+                  data.summary.avg_time_to_dispatch_minutes !== null
+                    ? data.summary.avg_time_to_dispatch_minutes >= 60
+                      ? `${(data.summary.avg_time_to_dispatch_minutes / 60).toFixed(1)}h`
+                      : `${Math.round(data.summary.avg_time_to_dispatch_minutes)}m`
+                    : "—",
+                sub: `n=${data.summary.dispatch_sample_count}`,
+              },
+              {
+                label: "Avg Resolve",
+                val:
+                  data.summary.avg_time_to_resolve_minutes !== null
+                    ? data.summary.avg_time_to_resolve_minutes >= 60
+                      ? `${(data.summary.avg_time_to_resolve_minutes / 60).toFixed(1)}h`
+                      : `${Math.round(data.summary.avg_time_to_resolve_minutes)}m`
+                    : "—",
+                sub: `n=${data.summary.resolve_sample_count}`,
+              },
             ].map((k) => (
               <div key={k.label} className="ops-card px-3 py-2.5">
                 <div className="text-[10px] uppercase tracking-wider text-ops-dim">{k.label}</div>
                 <div className="mt-1 font-mono text-lg font-bold text-white tabular-nums">{k.val}</div>
+                {"sub" in k && k.sub && (
+                  <div className="text-[9.5px] font-mono text-ops-dim">{k.sub}</div>
+                )}
               </div>
             ))}
           </div>

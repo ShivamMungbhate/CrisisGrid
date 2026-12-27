@@ -20,6 +20,7 @@ def generate_summary(
     food_water_required: bool,
     has_coordinates: bool,
     potential_duplicates: List[Dict[str, Any]],
+    review_reasons: List[str] | None = None,
 ) -> str:
     cat_label = predicted_category.replace("_", " ")
     rep_label = reported_category.replace("_", " ")
@@ -46,6 +47,11 @@ def generate_summary(
 
     if not has_coordinates:
         sentences.append("Exact GPS coordinates are unavailable — manual verification of location is recommended.")
+
+    if review_reasons:
+        sentences.append(
+            f"URGENT HUMAN REVIEW REQUIRED ({', '.join(review_reasons)}): baseline English model may be unreliable for this report."
+        )
 
     if potential_duplicates:
         codes = ", ".join(d["tracking_code"] for d in potential_duplicates[:2])

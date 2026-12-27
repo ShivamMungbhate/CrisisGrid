@@ -1,6 +1,7 @@
 """End-to-end API & RBAC integration verification script for CrisisGrid."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.ai.pipeline import analyse_incident
+from app.services.ai.priority_scorer import score_priority
 
 
 def assert_ok(resp, expected=200, label=""):
@@ -52,14 +55,72 @@ def main() -> None:
         sub = r.json()
         inc_id = sub["id"]
         code = sub["tracking_code"]
+        assert re.fullmatch(r"CG-\d{4}-[A-HJ-NP-Z2-9]{12}", code), f"Unexpected tracking code format: {code}"
         print(f"OK Public submit -> {code} | AI={sub['ai_triage_preview']['predicted_category']} / {sub['ai_triage_preview']['recommended_priority']} ({sub['ai_triage_preview']['priority_score']})")
 
-        # 4. Public tracking strips private PII & internal notes
+        # 4. Public tracking returns ONLY code, status, priority, and public timeline (no free-text notes)
         r = client.get(f"/api/v1/incidents/track/{code}")
         assert_ok(r, 200, "public track")
         tracked = r.json()["incident"]
-        assert "reporter_contact" not in tracked and "internal_notes" not in tracked
-        print("OK Public track hides reporter_contact & internal_notes")
+        assert set(tracked.keys()) == {"tracking_code", "status", "final_priority", "status_history"}, tracked.keys()
+        assert tracked["status_history"], "Expected public timeline entries"
+        for entry in tracked["status_history"]:
+            assert set(entry.keys()) == {"to_status", "created_at"}, entry.keys()
+        print("OK Public track returns ONLY code, status, priority & public timeline (no free-text notes)")
+
+        # 4b. AI priority whole-word matching + non-English & low-confidence urgent human review flags
+        false_pos = score_priority(
+            title="Elaborate check for minor damage",
+            description="Blasted radio music near a harmless islander stall; no real emergency.",
+            reported_category="other",
+            predicted_category="other",
+            category_confidence=0.80,
+            people_affected=1,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            has_coordinates=True,
+            has_image=False,
+        )
+        lt_factor = next(f for f in false_pos["priority_factors"] if f["factor"] == "Life-threatening indicators")
+        infra_factor = next(f for f in false_pos["priority_factors"] if f["factor"] == "Infrastructure, access & supplies")
+        assert lt_factor["points"] == 0, f"Substring false positive matched: {lt_factor}"
+        assert infra_factor["points"] == 0, f"Substring false positive matched: {infra_factor}"
+        assert false_pos["needs_urgent_human_review"] is False
+        non_en = analyse_incident(
+            title="জরুরী সাহায্য প্রয়োজন",
+            description="পানি ঘরের ভিতরে ঢুকে পড়েছে, পরিবারের লোক আটকে আছে",
+            reported_category="other",
+            location_address="Guwahati",
+            lat=26.15,
+            lng=91.74,
+            people_affected=4,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            submitted_at="2026-12-27T12:00:00+00:00",
+            has_image=False,
+            image_dhash=None,
+            existing_candidates=[],
+        )
+        assert non_en["is_non_english"] is True and non_en["needs_urgent_human_review"] is True, non_en
+        assert "URGENT HUMAN REVIEW REQUIRED" in non_en["ai_summary"]
+        low_conf = score_priority(
+            title="Unclear situation",
+            description="Need help near main road",
+            reported_category="other",
+            predicted_category="other",
+            category_confidence=0.28,
+            people_affected=1,
+            anyone_trapped=False,
+            medical_required=False,
+            food_water_required=False,
+            has_coordinates=False,
+            has_image=False,
+        )
+        assert low_conf["needs_urgent_human_review"] is True
+        assert any("low_model_confidence" in x for x in low_conf["review_reasons"])
+        print("OK AI whole-word matching + non-English & low-confidence urgent review flags verified")
 
         # 5. Admin sign-in
         r = client.post("/api/v1/auth/login", json={"email": "admin@crisisgrid.demo", "password": "DemoAdmin#2026"})
@@ -157,7 +218,20 @@ def main() -> None:
 
         # 9. Analytics + Satellite + CSV export
         assert_ok(client.get("/api/v1/analytics/overview", headers=admin_h), 200, "analytics overview")
-        assert_ok(client.get("/api/v1/analytics/report", headers=admin_h), 200, "analytics report")
+        rep_resp = client.get("/api/v1/analytics/report", headers=admin_h)
+        assert_ok(rep_resp, 200, "analytics report")
+        rep_json = rep_resp.json()
+        assert rep_json["summary"]["dispatch_sample_count"] >= 1, rep_json["summary"]
+        assert rep_json["summary"]["resolve_sample_count"] >= 1, rep_json["summary"]
+        assert rep_json["summary"]["avg_time_to_dispatch_minutes"] is not None
+        assert rep_json["summary"]["avg_time_to_resolve_minutes"] is not None
+        assert "time_to_dispatch" in rep_json["response_times"] and "time_to_resolve" in rep_json["response_times"]
+        print(
+            f"OK Analytics response times: dispatch_avg={rep_json['summary']['avg_time_to_dispatch_minutes']}m "
+            f"(n={rep_json['summary']['dispatch_sample_count']}), "
+            f"resolve_avg={rep_json['summary']['avg_time_to_resolve_minutes']}m "
+            f"(n={rep_json['summary']['resolve_sample_count']})"
+        )
         csv_resp = client.get("/api/v1/analytics/export/csv", headers=admin_h)
         assert_ok(csv_resp, 200, "csv export")
         assert code in csv_resp.text

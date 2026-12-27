@@ -4,7 +4,9 @@ from __future__ import annotations
 import csv
 import io
 from collections import Counter, defaultdict
-from typing import Any, Dict, Optional
+from datetime import datetime, timezone
+from statistics import median
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -14,6 +16,28 @@ from app.db.adapter import bool_param, json_value
 from app.db.database import get_db
 
 router = APIRouter(prefix="/analytics", tags=["Analytics & Reporting"])
+
+
+def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _compute_duration_stats(minutes_list: List[float]) -> Dict[str, Any]:
+    if not minutes_list:
+        return {"avg_minutes": None, "median_minutes": None, "sample_count": 0}
+    return {
+        "avg_minutes": round(sum(minutes_list) / len(minutes_list), 1),
+        "median_minutes": round(float(median(minutes_list)), 1),
+        "sample_count": len(minutes_list),
+    }
 
 
 @router.get("/overview")
@@ -142,11 +166,30 @@ def get_filtered_analytics(
         resources = conn.execute("SELECT resource_type, SUM(quantity) AS qty, SUM(min_threshold) AS min_th FROM shelter_resources GROUP BY resource_type").fetchall()
         districts = [r["district"] for r in conn.execute("SELECT DISTINCT district FROM incidents WHERE district IS NOT NULL ORDER BY district").fetchall()]
         active_assignments = conn.execute("SELECT team_id, COUNT(*) AS cnt FROM team_assignments WHERE assignment_status NOT IN ('completed','cancelled') GROUP BY team_id").fetchall()
+        first_dispatch_rows = conn.execute("SELECT incident_id, MIN(assigned_at) AS first_assigned_at FROM team_assignments GROUP BY incident_id").fetchall()
 
     assign_map = {r["team_id"]: r["cnt"] for r in active_assignments}
-    total = len(rows)
-    resolved = sum(1 for r in rows if r["status"] == "resolved")
-    affected = sum(int(r["people_affected"] or 0) for r in rows)
+    dispatch_map = {r["incident_id"]: r["first_assigned_at"] for r in first_dispatch_rows}
+    total = len(incidents_filtered := rows)
+    resolved = sum(1 for r in incidents_filtered if r["status"] == "resolved")
+    affected = sum(int(r["people_affected"] or 0) for r in incidents_filtered)
+
+    dispatch_minutes: List[float] = []
+    resolve_minutes: List[float] = []
+    for r in incidents_filtered:
+        sub_dt = _parse_iso(r["submitted_at"])
+        if not sub_dt:
+            continue
+        disp_dt = _parse_iso(dispatch_map.get(r["id"]))
+        if disp_dt and disp_dt >= sub_dt:
+            dispatch_minutes.append((disp_dt - sub_dt).total_seconds() / 60.0)
+        if r["status"] == "resolved":
+            res_dt = _parse_iso(r["resolved_at"])
+            if res_dt and res_dt >= sub_dt:
+                resolve_minutes.append((res_dt - sub_dt).total_seconds() / 60.0)
+
+    dispatch_stats = _compute_duration_stats(dispatch_minutes)
+    resolve_stats = _compute_duration_stats(resolve_minutes)
 
     by_cat = Counter(r["reported_category"] for r in rows)
     by_prio = Counter(r["final_priority"] or "unassigned" for r in rows)
@@ -166,6 +209,16 @@ def get_filtered_analytics(
             "total_people_affected": affected,
             "trapped_flagged": sum(1 for r in rows if r["anyone_trapped"]),
             "medical_flagged": sum(1 for r in rows if r["medical_required"]),
+            "avg_time_to_dispatch_minutes": dispatch_stats["avg_minutes"],
+            "median_time_to_dispatch_minutes": dispatch_stats["median_minutes"],
+            "dispatch_sample_count": dispatch_stats["sample_count"],
+            "avg_time_to_resolve_minutes": resolve_stats["avg_minutes"],
+            "median_time_to_resolve_minutes": resolve_stats["median_minutes"],
+            "resolve_sample_count": resolve_stats["sample_count"],
+        },
+        "response_times": {
+            "time_to_dispatch": dispatch_stats,
+            "time_to_resolve": resolve_stats,
         },
         "by_category": [{"name": k.replace("_", " ").title(), "value": v} for k, v in by_cat.most_common()],
         "by_priority": [{"name": p.title(), "key": p, "value": by_prio.get(p, 0)} for p in ("critical", "high", "medium", "low")],
