@@ -11,14 +11,28 @@ services:
       - key: APP_ENV
         value: production
       - key: DEMO_MODE
-        value: "false"
+        value: "true"
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: CORS_ORIGINS
         sync: false
-      - key: SUPABASE_URL
+      - key: DATABASE_MODE
+        value: supabase
+      - key: DATABASE_URL
         sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
+      - key: DB_POOL_MIN_SIZE
+        value: "1"
+      - key: DB_POOL_MAX_SIZE
+        value: "8"
+      - key: DB_POOL_TIMEOUT_SECONDS
+        value: "30"
+      - key: DB_CONNECT_TIMEOUT_SECONDS
+        value: "20"
+      - key: DB_POOL_CHECK_ON_CHECKOUT
+        value: "true"
       - key: NASA_FIRMS_MAP_KEY
         sync: false
+      - key: NASA_FIRMS_SOURCE
+        value: VIIRS_NOAA20_NRT
+      - key: NASA_FIRMS_DAY_RANGE
+        value: "5"

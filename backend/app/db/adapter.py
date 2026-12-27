@@ -18,7 +18,7 @@ import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any, Dict, Iterator, List, Optional, Sequence
-from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
 from uuid import UUID
 
 from app.core.config import settings
@@ -597,8 +597,27 @@ def _create_and_register_pg_pool(
                 pool.close(timeout=2.0)
             except Exception:
                 pass
+            # Probe once to surface the real underlying error (e.g. bad password vs. timeout)
+            # instead of psycopg_pool's opaque "pool initialization incomplete".
+            root_cause = ""
+            try:
+                import psycopg
+
+                with psycopg.connect(
+                    target_url,
+                    connect_timeout=min(5, int(pool_cfg["connect_timeout"])),
+                    autocommit=True,
+                ) as probe:
+                    probe.execute("SELECT 1")
+            except Exception as probe_exc:
+                msg = str(probe_exc).splitlines()[0]
+                parsed_pw = urlparse(target_url).password or ""
+                for secret in (parsed_pw, unquote(parsed_pw)):
+                    if secret:
+                        msg = msg.replace(secret, "[REDACTED]")
+                root_cause = f" | root_cause={probe_exc.__class__.__name__}: {msg}"
             raise DatabaseUnavailableError(
-                f"PostgreSQL pool initial warm-up failed ({safe_url}): {exc}"
+                f"PostgreSQL pool initial warm-up failed ({safe_url}): {exc}{root_cause}"
             ) from exc
 
     if created:
